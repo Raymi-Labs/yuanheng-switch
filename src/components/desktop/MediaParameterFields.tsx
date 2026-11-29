@@ -33,7 +33,7 @@ export function MediaParameterFields({
     })[value] ?? value;
   const set = (patch: Partial<MediaParameters>) =>
     onChange(
-      model.kind === "video"
+      model.kind === "video" && !model.profile
         ? updateVideoDimensions(value, patch)
         : { ...value, ...patch },
     );
@@ -71,61 +71,82 @@ export function MediaParameterFields({
         </select>
       </label>
     ) : null;
+
+  // Use profile constraints if available
+  const sizeOptions =
+    model.profile?.aspectRatio?.values ??
+    model.profile?.size?.values ??
+    model.sizes;
+  const resolutionOptions =
+    model.profile?.resolution?.values ?? model.resolutions;
+  const durationMin = model.profile?.duration?.min ?? 1;
+  const durationMax = model.profile?.duration?.max ?? 0xffffffff;
+
   return (
     <fieldset disabled={disabled} className="space-y-3">
       <legend className="sr-only">{dt("生成参数")}</legend>
       <div className="grid grid-cols-2 gap-3">
-        <label className="space-y-1 text-xs">
-          <span>{dt("尺寸或比例")}</span>
-          {model.customSize || model.kind === "video" ? (
-            <>
-              <input
+        {(!model.profile ||
+          model.profile.aspectRatio ||
+          model.profile.size) && (
+          <label className="space-y-1 text-xs">
+            <span>{dt("尺寸或比例")}</span>
+            {!model.profile && (model.customSize || model.kind === "video") ? (
+              <>
+                <input
+                  aria-label={dt("尺寸或比例")}
+                  list={`media-sizes-${model.id}`}
+                  className="block w-full rounded-md border bg-background p-2 text-sm"
+                  value={value.size}
+                  onChange={(e) => set({ size: e.target.value })}
+                />
+                <datalist id={`media-sizes-${model.id}`}>
+                  {sizeOptions.map((s) => (
+                    <option key={s} value={s} />
+                  ))}
+                </datalist>
+              </>
+            ) : (
+              <select
                 aria-label={dt("尺寸或比例")}
-                list={`media-sizes-${model.id}`}
                 className="block w-full rounded-md border bg-background p-2 text-sm"
                 value={value.size}
                 onChange={(e) => set({ size: e.target.value })}
+              >
+                {!sizeOptions.includes(value.size) && (
+                  <option value={value.size} disabled>
+                    {value.size || "—"}
+                  </option>
+                )}
+                {sizeOptions.map((s) => (
+                  <option key={s}>{s}</option>
+                ))}
+              </select>
+            )}
+          </label>
+        )}
+        {model.kind === "video" ? (
+          model.profile ? (
+            select("分辨率", "resolution", model.profile.resolution?.values)
+          ) : (
+            <label className="space-y-1 text-xs">
+              <span>{dt("分辨率")}</span>
+              <input
+                aria-label={dt("分辨率")}
+                list={`media-resolutions-${model.id}`}
+                className="block w-full rounded-md border bg-background p-2 text-sm"
+                value={value.resolution ?? ""}
+                onChange={(e) =>
+                  set({ resolution: e.target.value || undefined })
+                }
               />
-              <datalist id={`media-sizes-${model.id}`}>
-                {model.sizes.map((s) => (
-                  <option key={s} value={s} />
+              <datalist id={`media-resolutions-${model.id}`}>
+                {resolutionOptions?.map((r) => (
+                  <option key={r} value={r} />
                 ))}
               </datalist>
-            </>
-          ) : (
-            <select
-              aria-label={dt("尺寸或比例")}
-              className="block w-full rounded-md border bg-background p-2 text-sm"
-              value={value.size}
-              onChange={(e) => set({ size: e.target.value })}
-            >
-              {!model.sizes.includes(value.size) && (
-                <option value={value.size} disabled>
-                  {value.size || "—"}
-                </option>
-              )}
-              {model.sizes.map((s) => (
-                <option key={s}>{s}</option>
-              ))}
-            </select>
-          )}
-        </label>
-        {model.kind === "video" ? (
-          <label className="space-y-1 text-xs">
-            <span>{dt("分辨率")}</span>
-            <input
-              aria-label={dt("分辨率")}
-              list={`media-resolutions-${model.id}`}
-              className="block w-full rounded-md border bg-background p-2 text-sm"
-              value={value.resolution ?? ""}
-              onChange={(e) => set({ resolution: e.target.value || undefined })}
-            />
-            <datalist id={`media-resolutions-${model.id}`}>
-              {model.resolutions?.map((r) => (
-                <option key={r} value={r} />
-              ))}
-            </datalist>
-          </label>
+            </label>
+          )
         ) : (
           select("分辨率", "resolution", model.resolutions)
         )}
@@ -153,28 +174,31 @@ export function MediaParameterFields({
             />
           </label>
         )}
-        {model.kind === "video" && (
-          <label className="space-y-1 text-xs">
-            <span>{dt("请求时长（秒）")}</span>
-            <input
-              aria-label={dt(
-                model.id === "muse-video" ? "Muse时长（秒）" : "请求时长（秒）",
-              )}
-              type="number"
-              min={1}
-              max={0xffffffff}
-              step={1}
-              className="block w-full rounded-md border bg-background p-2 text-sm"
-              value={value.duration ?? ""}
-              onChange={(e) =>
-                set({
-                  duration:
-                    e.target.value === "" ? null : Number(e.target.value),
-                })
-              }
-            />
-          </label>
-        )}
+        {model.kind === "video" &&
+          (!model.profile || model.profile.duration) && (
+            <label className="space-y-1 text-xs">
+              <span>{dt("请求时长（秒）")}</span>
+              <input
+                aria-label={dt(
+                  model.id === "muse-video"
+                    ? "Muse时长（秒）"
+                    : "请求时长（秒）",
+                )}
+                type="number"
+                min={durationMin}
+                max={durationMax}
+                step={1}
+                className="block w-full rounded-md border bg-background p-2 text-sm"
+                value={value.duration ?? ""}
+                onChange={(e) =>
+                  set({
+                    duration:
+                      e.target.value === "" ? null : Number(e.target.value),
+                  })
+                }
+              />
+            </label>
+          )}
       </div>
       {!mediaParametersValid(model, value) && (
         <p role="alert" className="text-xs text-destructive dark:text-red-300">

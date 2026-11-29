@@ -57,10 +57,14 @@ export function saveMediaPreference(
 }
 export function defaultMediaParameters(model: MediaModel): MediaParameters {
   return {
-    size: model.sizes[0] ?? "",
-    duration: model.durations[0] ?? null,
+    size:
+      model.profile?.aspectRatio?.default ??
+      model.profile?.size?.default ??
+      model.sizes[0] ??
+      "",
+    duration: model.profile?.duration?.default ?? model.durations[0] ?? null,
     quality: model.qualities?.[0],
-    resolution: model.resolutions?.[0],
+    resolution: model.profile?.resolution?.default ?? model.resolutions?.[0],
     outputFormat: model.outputFormats?.[0],
     background: model.backgrounds?.[0],
   };
@@ -128,27 +132,43 @@ export function videoDimensionsConsistent(p: MediaParameters) {
   );
 }
 export function mediaParametersValid(m: MediaModel, p: MediaParameters) {
-  return (
-    mediaSizeValid(m, p.size) &&
-    (m.kind !== "video" || videoDimensionsConsistent(p)) &&
-    (m.kind === "image"
+  const spec = m.profile;
+  const duration = spec?.duration;
+  const durationValid =
+    m.kind === "image" || (spec && !duration)
       ? p.duration == null
-      : Number.isInteger(p.duration) &&
-        (p.duration ?? 0) > 0 &&
-        (p.duration ?? 0) <= 0xffffffff) &&
+      : p.duration != null &&
+        Number.isInteger(p.duration) &&
+        p.duration >= (duration?.min ?? 1) &&
+        p.duration <= (duration?.max ?? 0xffffffff) &&
+        (!duration?.values?.length || duration.values.includes(p.duration));
+  const resolutionValid = spec
+    ? spec.resolution
+      ? spec.resolution.values.includes(p.resolution ?? "")
+      : p.resolution == null
+    : p.resolution == null ||
+      m.resolutions?.includes(p.resolution) ||
+      (m.kind === "video" &&
+        /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/.test(p.resolution));
+  const frame = spec?.aspectRatio ?? spec?.size;
+  const sizeValid = spec
+    ? frame
+      ? frame.values.includes(p.size)
+      : !p.size
+    : mediaSizeValid(m, p.size);
+
+  return (
+    sizeValid &&
+    (!!spec || m.kind !== "video" || videoDimensionsConsistent(p)) &&
+    durationValid &&
+    resolutionValid &&
     [
       [p.quality, m.qualities],
-      [p.resolution, m.resolutions],
       [p.outputFormat, m.outputFormats],
       [p.background, m.backgrounds],
     ].every(
-      ([v, allowed], index) =>
-        v == null ||
-        (Array.isArray(allowed) && allowed.includes(v as string)) ||
-        (m.kind === "video" &&
-          index === 1 &&
-          typeof v === "string" &&
-          /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/.test(v)),
+      ([v, allowed]) =>
+        v == null || (Array.isArray(allowed) && allowed.includes(v as string)),
     ) &&
     !(p.background === "transparent" && p.outputFormat === "jpeg") &&
     (p.outputCompression == null ||

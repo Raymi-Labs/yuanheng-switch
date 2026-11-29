@@ -1,13 +1,28 @@
+import type { MediaModel } from "@/lib/api/media-studio";
+
 // GPT Image edit API: https://developers.openai.com/api/reference/resources/images/methods/edit
-export function mediaReferencePolicy(model: string) {
-  const gpt = model.startsWith("gpt-image-");
-  const video =
-    model.split(/[-_]/).some((part) => ["video", "seedance"].includes(part)) ||
-    ["sora-", "kling-", "vidu", "MiniMax-Hailuo-", "MiniMax-H3", "wan2."].some(
-      (p) => model.startsWith(p),
-    );
+export function mediaReferencePolicy(model: MediaModel | string) {
+  const entry = typeof model === "string" ? undefined : model;
+  const id = typeof model === "string" ? model : model.id;
+  const spec = entry?.profile?.reference;
+  const mode = spec?.mode ?? entry?.reference ?? "optional";
+  const video = entry
+    ? entry.kind === "video"
+    : id.split(/[-_]/).some((part) => ["video", "seedance"].includes(part)) ||
+      [
+        "sora-",
+        "kling-",
+        "vidu",
+        "MiniMax-Hailuo-",
+        "MiniMax-H3",
+        "wan2.",
+      ].some((p) => id.startsWith(p));
+  const gpt = !video && id.startsWith("gpt-image-");
+  const localLimit = video || gpt ? 16 : 1;
   return {
-    maxCount: gpt ? 16 : video ? 16 : 1,
+    mode,
+    maxCount:
+      mode === "none" ? 0 : Math.min(spec?.maxCount ?? localLimit, localLimit),
     maxBytes: (gpt ? 50 : 10) * 1024 * 1024,
     exclusiveBytes: gpt,
     maxTotalBytes: video ? 64 * 1024 * 1024 : Infinity,
@@ -26,7 +41,10 @@ export function referenceBytes(raw: string) {
   );
 }
 
-export function referencesFit(model: string, references: string[]) {
+export function referencesFit(
+  model: MediaModel | string,
+  references: string[],
+) {
   const policy = mediaReferencePolicy(model);
   return (
     references.length <= policy.maxCount &&
