@@ -220,11 +220,11 @@ export function MediaStudioContent({ scope }: { scope: string }) {
   const selected = available.find((m) => m.id === model);
   const isMuse = model === "muse-video";
   const isGptImage = model.startsWith("gpt-image-");
-  const referencePolicy = mediaReferencePolicy(model);
+  const referencePolicy = mediaReferencePolicy(selected ?? model);
   const referenceList = reference ? [reference, ...extraReferences] : [];
   const referencesValid =
-    referencesFit(model, referenceList) &&
-    !(selected?.reference === "none" && referenceList.length > 0);
+    referencesFit(selected ?? model, referenceList) &&
+    (referencePolicy.mode !== "required" || referenceList.length > 0);
   const promptLimit = isMuse ? 4000 : 8000;
   const videoGroup =
     chosenGroups.video ??
@@ -236,7 +236,9 @@ export function MediaStudioContent({ scope }: { scope: string }) {
         ? (groups.data.modelsByGroup[videoGroup] ?? [])
         : (models.data ?? [])
       : []
-  ).filter((m) => m.kind === "video" && m.reference !== "none");
+  ).filter(
+    (m) => m.kind === "video" && mediaReferencePolicy(m).mode !== "none",
+  );
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -278,7 +280,7 @@ export function MediaStudioContent({ scope }: { scope: string }) {
       setSize(next.size);
       setDuration(next.duration);
       setQuality(next.quality);
-      setResolution(next.resolution);
+      setResolution(next.resolution ?? selected.profile?.resolution?.default);
       setOutputFormat(next.outputFormat);
       setBackground(next.background);
       setOutputCompression(next.outputCompression);
@@ -287,11 +289,7 @@ export function MediaStudioContent({ scope }: { scope: string }) {
       setReference(stagedReference.current.data);
       setExtraReferences([]);
       stagedReference.current = null;
-    } else if (
-      selected &&
-      (!referencesFit(model, referenceList) ||
-        (selected.reference === "none" && referenceList.length > 0))
-    ) {
+    } else if (selected && !referencesFit(selected, referenceList)) {
       setMessage(
         dt(
           "参考图不符合当前模型的数量、格式或大小要求，请调整后再生成；原图已保留。",
@@ -411,7 +409,7 @@ export function MediaStudioContent({ scope }: { scope: string }) {
       submitLock.current ||
       actionLock.current ||
       !selected ||
-      selected.reference === "none"
+      referencePolicy.mode === "none"
     )
       return;
     const sequence = ++readSequence.current;
@@ -512,7 +510,7 @@ export function MediaStudioContent({ scope }: { scope: string }) {
       actionLock.current
     )
       return;
-    if (!selected || selected.reference === "none") {
+    if (!selected || referencePolicy.mode === "none") {
       setMessage(dt("当前模型无法添加参考图，请先选择支持参考图的模型。"));
       return;
     }
@@ -545,6 +543,7 @@ export function MediaStudioContent({ scope }: { scope: string }) {
     try {
       const record = await mediaStudioApi.submit({
         operationId: crypto.randomUUID(),
+        ...(selected.profile && { requireMediaProfile: true }),
         quality,
         resolution,
         outputFormat,
@@ -747,13 +746,20 @@ export function MediaStudioContent({ scope }: { scope: string }) {
       (record.group ?? "生图和视频") === group
         ? null
         : (draft ?? null);
-    if (draft) applyParameters(draft);
-    else {
-      const original =
-        groups.data?.modelsByGroup?.[record.group ?? "生图和视频"]?.find(
-          (m) => m.id === record.model,
-        ) ?? models.data?.find((m) => m.id === record.model);
-      if (original) applyParameters(defaultMediaParameters(original));
+    const original =
+      groups.data?.modelsByGroup?.[record.group ?? "生图和视频"]?.find(
+        (m) => m.id === record.model,
+      ) ??
+      ((record.group ?? "生图和视频") === group
+        ? models.data?.find((m) => m.id === record.model)
+        : undefined);
+    if (draft) {
+      applyParameters({
+        ...draft,
+        resolution: draft.resolution ?? original?.profile?.resolution?.default,
+      });
+    } else if (original) {
+      applyParameters(defaultMediaParameters(original));
     }
     if (activeUrl.current) {
       URL.revokeObjectURL(activeUrl.current);
@@ -1137,54 +1143,48 @@ export function MediaStudioContent({ scope }: { scope: string }) {
               {Array.from(prompt).length} / {promptLimit}
             </p>
             {selected &&
-              (selected.reference !== "none" || referenceList.length > 0) && (
+              (referencePolicy.mode !== "none" || referenceList.length > 0) && (
                 <div className="space-y-2">
-                  <input
-                    ref={fileInput}
-                    type="file"
-                    accept={referencePolicy.mimeTypes.join(",")}
-                    multiple={referencePolicy.maxCount > 1}
-                    className="hidden"
-                    aria-label={dt("选择参考图")}
-                    onChange={(e) => {
-                      const files = Array.from(e.target.files ?? []);
-                      e.target.value = "";
-                      void pick(files);
-                    }}
-                    disabled={
-                      busy ||
-                      !!action ||
-                      reading ||
-                      selected?.reference === "none"
-                    }
-                  />
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={
-                      busy ||
-                      !!action ||
-                      reading ||
-                      selected?.reference === "none"
-                    }
-                    onClick={() => fileInput.current?.click()}
-                  >
-                    <ImagePlus className="h-4 w-4" />
-                    {dt(
-                      selected.reference === "required"
-                        ? "上传参考图（必选）"
-                        : "上传参考图（可选）",
-                    )}
-                  </Button>
-                  <MediaHelp
-                    text={dt(
-                      isGptImage
-                        ? "GPT Image最多16张PNG、JPEG或WebP参考图，每张须小于50MB。"
-                        : kind === "video"
-                          ? "客户端参考图资源限制：单张10MB、合计64MB，支持PNG、JPEG、WebP。"
-                          : "也可在此表单按 ⌘V / Ctrl+V 粘贴复制的图片或截图，点击生成后才会上传。",
-                    )}
-                  />
+                  {referencePolicy.mode !== "none" && (
+                    <>
+                      <input
+                        ref={fileInput}
+                        type="file"
+                        accept={referencePolicy.mimeTypes.join(",")}
+                        multiple={referencePolicy.maxCount > 1}
+                        className="hidden"
+                        aria-label={dt("选择参考图")}
+                        onChange={(e) => {
+                          const files = Array.from(e.target.files ?? []);
+                          e.target.value = "";
+                          void pick(files);
+                        }}
+                        disabled={busy || !!action || reading}
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={busy || !!action || reading}
+                        onClick={() => fileInput.current?.click()}
+                      >
+                        <ImagePlus className="h-4 w-4" />
+                        {dt(
+                          referencePolicy.mode === "required"
+                            ? "上传参考图（必选）"
+                            : "上传参考图（可选）",
+                        )}
+                      </Button>
+                      <MediaHelp
+                        text={dt(
+                          isGptImage
+                            ? "GPT Image最多16张PNG、JPEG或WebP参考图，每张须小于50MB。"
+                            : kind === "video"
+                              ? "客户端参考图资源限制：单张10MB、合计64MB，支持PNG、JPEG、WebP。"
+                              : "也可在此表单按 ⌘V / Ctrl+V 粘贴复制的图片或截图，点击生成后才会上传。",
+                        )}
+                      />
+                    </>
+                  )}
                   {!referencesValid && (
                     <p
                       role="alert"
@@ -1290,7 +1290,7 @@ export function MediaStudioContent({ scope }: { scope: string }) {
                 className="text-sm text-amber-700 dark:text-amber-300"
               >
                 {dt("原作品使用过参考图，请重新添加后生成。")}
-                {selected?.reference !== "required" && (
+                {referencePolicy.mode !== "required" && (
                   <button
                     type="button"
                     className="ml-2 underline underline-offset-4"
@@ -1331,8 +1331,7 @@ export function MediaStudioContent({ scope }: { scope: string }) {
                 models.isError ||
                 !parametersReady ||
                 !mediaParametersValid(selected, parameters) ||
-                (needsReference && !referenceList.length) ||
-                (selected.reference === "required" && !reference)
+                (needsReference && !referenceList.length)
               }
             >
               {busy ? (

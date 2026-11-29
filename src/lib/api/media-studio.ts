@@ -20,6 +20,38 @@ export interface MediaModel {
   outputFormats?: string[];
   backgrounds?: string[];
   customSize?: boolean;
+  profile?: MediaProfile;
+}
+
+export interface MediaProfile {
+  kind: "video";
+  duration?: MediaIntegerOption;
+  resolution?: MediaChoiceOption;
+  aspectRatio?: MediaChoiceOption;
+  size?: MediaChoiceOption;
+  reference: MediaReference;
+}
+
+export interface MediaIntegerOption {
+  field: string;
+  encoding: "number" | "string";
+  min: number;
+  max: number;
+  values?: number[];
+  default: number;
+}
+
+export interface MediaChoiceOption {
+  field: string;
+  values: string[];
+  default: string;
+}
+
+export interface MediaReference {
+  mode: "none" | "optional" | "required";
+  field?: string;
+  maxCount?: number;
+  list?: boolean;
 }
 export interface MediaDraft {
   size: string;
@@ -53,6 +85,7 @@ export interface MediaRecord {
 export interface MediaRequest extends Omit<MediaDraft, "prompt"> {
   savePrompt?: boolean;
   operationId: string;
+  requireMediaProfile?: boolean;
   group: string;
   model: string;
   prompt: string;

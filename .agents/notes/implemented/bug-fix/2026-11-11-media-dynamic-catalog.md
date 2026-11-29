@@ -24,7 +24,7 @@ Status: implemented
 
 ## Consequences
 
-不带媒体标识的任意别名仍无法从字符串目录推断协议；新协议仍需适配。参数放行不保证上游接受。新行为需编译客户端后使用，当前运行客户端不会因源码修改热更新。
+仅有字符串目录时，无法从不带媒体标识的别名推断协议；新协议仍需适配。参数放行不保证上游接受。新行为需编译客户端后使用，当前运行客户端不会因源码修改热更新。
 
 ## Verification
 
@@ -33,3 +33,12 @@ Frontend parameter regression and native catalog regression failed before the fi
 ## Related notes
 
 This supersedes exact model filtering in [catalog filtering](2026-11-09-media-group-catalog-filter.md) and video preset restrictions in [P1/P2](../../implemented/feature/2026-11-10-media-studio-p1-p2.md). Existing image options, authorization, saved records and content download remain. Video reference limits (16 files, 10 MiB each, 64 MiB total) are local resource protection, not claims about provider capabilities.
+
+
+## 2026-11-30 网关视频规格与分组别名
+
+账号模型接口提供第一版媒体规格后，可用精确模型 ID 识别视频及平台别名。同一名称在不同分组可有不同规格，提交时重新读取该账号的所选分组，复用同一条目校验参数并构造请求。表单已使用网关规格而提交时规格消失，需要刷新后重新选择。旧平台和没有规格的型号沿用已有媒体家族适配。
+
+从模型名维护一张 H3 别名表会遗漏渠道新名称，也无法表达各分组时长与分辨率的差别。参考图入口、粘贴、从图片创建视频和原生数量检查共用目录约束。旧偏好和历史草稿缺少分辨率时取当前规格默认值，明确选择过的失效值保留并提示重新选择。
+
+本地 HTTP 目录夹具覆盖 H3 与别名的授权查询、原生提交校验和实际 JSON 字段，另测参考图数组及字符串时长。组件回归覆盖旧偏好和提交到 IPC 的显式分辨率。macOS WebKit 加载实际创作组件、注入模拟目录，两个名称均隐藏上传按钮并展示 768P、2K。真实账号的付费生成未执行。

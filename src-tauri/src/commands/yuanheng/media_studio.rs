@@ -1,4 +1,5 @@
 //! Independent, account-bound creation. Never replay a paid request.
+mod gateway;
 use super::*;
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use futures::StreamExt;
@@ -32,6 +33,8 @@ pub struct MediaModel {
     output_formats: Vec<String>,
     backgrounds: Vec<String>,
     custom_size: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profile: Option<gateway::MediaProfile>,
 }
 
 fn video_family(id: &str) -> bool {
@@ -174,6 +177,7 @@ fn profile(id: &str) -> Option<MediaModel> {
             vec![]
         },
         custom_size: custom_size || kind == "video",
+        profile: None,
     })
 }
 
@@ -181,6 +185,8 @@ fn profile(id: &str) -> Option<MediaModel> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MediaRequest {
     operation_id: String,
+    #[serde(default)]
+    require_media_profile: bool,
     #[serde(default)]
     quality: Option<String>,
     #[serde(default)]
@@ -280,7 +286,10 @@ fn valid_custom_size(size: &str) -> bool {
         && (655_360..=8_294_400).contains(&(w * h))
 }
 fn validate_options(r: &MediaRequest, p: &MediaModel) -> Result<(), String> {
-    if p.kind == "video" && r.resolution.as_ref().is_some_and(|v| !valid_resolution(v)) {
+    if p.profile.is_none()
+        && p.kind == "video"
+        && r.resolution.as_ref().is_some_and(|v| !valid_resolution(v))
+    {
         return Err("该模型不支持所选生成参数".into());
     }
     for (value, allowed) in [
@@ -496,11 +505,15 @@ fn reference(raw: &str) -> Result<(&'static str, Vec<u8>), String> {
 fn reference_with_webp(raw: &str, allow_webp: bool) -> Result<(&'static str, Vec<u8>), String> {
     reference_with_limit(raw, allow_webp, MAX_REFERENCE)
 }
-fn request_reference(model: &str, raw: &str) -> Result<(&'static str, Vec<u8>), String> {
-    if model.starts_with("gpt-image-") {
+fn request_reference(
+    model: &str,
+    video: bool,
+    raw: &str,
+) -> Result<(&'static str, Vec<u8>), String> {
+    if !video && model.starts_with("gpt-image-") {
         reference_with_limit(raw, true, MAX_GPT_REFERENCE - 1)
     } else {
-        reference_with_webp(raw, video_family(model))
+        reference_with_webp(raw, video)
     }
 }
 fn reference_with_limit(
@@ -632,11 +645,10 @@ fn compatible_task_id(value: &Value) -> Result<String, String> {
     task_path(id)?;
     Ok(id.into())
 }
-fn validate(request: &MediaRequest) -> Result<MediaModel, String> {
+fn validate_request(request: &MediaRequest, p: &MediaModel) -> Result<(), String> {
     if !valid_id(&request.operation_id) {
         return Err("生成操作编号无效".into());
     }
-    let p = profile(&request.model).ok_or("当前客户端尚未适配该模型")?;
     let prompt_limit = if request.model == "muse-video" {
         4000
     } else {
@@ -645,29 +657,33 @@ fn validate(request: &MediaRequest) -> Result<MediaModel, String> {
     if request.prompt.trim().is_empty() || request.prompt.chars().count() > prompt_limit {
         return Err(format!("请填写 1–{prompt_limit} 字的画面描述"));
     }
-    validate_options(request, &p)?;
-    let size_valid = if p.kind == "video" {
-        valid_video_size(&request.size)
+    validate_options(request, p)?;
+    if let Some(spec) = &p.profile {
+        spec.validate_request(request)?;
     } else {
-        p.sizes.contains(&request.size) || (p.custom_size && valid_custom_size(&request.size))
-    };
-    if !size_valid
-        || (p.kind == "video" && request.duration.unwrap_or(0) == 0)
-        || (p.kind == "image" && request.duration.is_some())
-    {
-        return Err("该模型不支持所选尺寸或时长".into());
-    }
-    if p.kind == "video" {
-        if let (Some((w, h)), Some(pixels)) = (
-            request.size.split_once('x'),
-            request
-                .resolution
-                .as_deref()
-                .and_then(|v| v.strip_suffix('p'))
-                .and_then(|v| v.parse::<u32>().ok()),
-        ) {
-            if w.parse::<u32>().unwrap().min(h.parse::<u32>().unwrap()) != pixels {
-                return Err("像素尺寸与分辨率冲突，请使用一致参数".into());
+        let size_valid = if p.kind == "video" {
+            valid_video_size(&request.size)
+        } else {
+            p.sizes.contains(&request.size) || (p.custom_size && valid_custom_size(&request.size))
+        };
+        if !size_valid
+            || (p.kind == "video" && request.duration.unwrap_or(0) == 0)
+            || (p.kind == "image" && request.duration.is_some())
+        {
+            return Err("该模型不支持所选尺寸或时长".into());
+        }
+        if p.kind == "video" {
+            if let (Some((w, h)), Some(pixels)) = (
+                request.size.split_once('x'),
+                request
+                    .resolution
+                    .as_deref()
+                    .and_then(|v| v.strip_suffix('p'))
+                    .and_then(|v| v.parse::<u32>().ok()),
+            ) {
+                if w.parse::<u32>().unwrap().min(h.parse::<u32>().unwrap()) != pixels {
+                    return Err("像素尺寸与分辨率冲突，请使用一致参数".into());
+                }
             }
         }
     }
@@ -687,7 +703,9 @@ fn validate(request: &MediaRequest) -> Result<MediaModel, String> {
         }
         let mut total = 0;
         for raw in &request.images {
-            total += request_reference(&request.model, raw)?.1.len();
+            total += request_reference(&request.model, p.kind == "video", raw)?
+                .1
+                .len();
             if p.kind == "video" && total > MAX_MEDIA {
                 return Err("参考图总大小超过客户端资源限制".into());
             }
@@ -700,9 +718,9 @@ fn validate(request: &MediaRequest) -> Result<MediaModel, String> {
         if p.reference == "none" {
             return Err("此模型当前不支持参考图".into());
         }
-        request_reference(&request.model, raw)?;
+        request_reference(&request.model, p.kind == "video", raw)?;
     }
-    Ok(p)
+    Ok(())
 }
 async fn body(response: reqwest::Response, limit: usize) -> Result<Vec<u8>, String> {
     let status = response.status();
@@ -986,7 +1004,7 @@ async fn media_catalog_at(
     let response = with_session(
         client
             .get(format!("{origin}/api/user/models"))
-            .query(&[("group", group)])
+            .query(&[("group", group), ("include", "media_profiles")])
             .timeout(Duration::from_secs(10)),
         Some(&session.cookie),
         Some(&session.user),
@@ -994,10 +1012,31 @@ async fn media_catalog_at(
     .send()
     .await
     .map_err(|_| "无法读取创作模型目录")?;
-    let models = parse_user_models(&json_response(response, 2 * 1024 * 1024).await?)
-        .map_err(|_| "读取创作模型目录失败")?;
+    let envelope = json_response(response, 2 * 1024 * 1024).await?;
+    let models = parse_user_models(&envelope).map_err(|_| "读取创作模型目录失败")?;
+    let profiles = envelope
+        .get("mediaProfiles")
+        .filter(|_| envelope["mediaProfileVersion"] == 1);
     same_login(state, session)?;
-    Ok(models.iter().filter_map(|id| profile(id)).collect())
+    Ok(models
+        .iter()
+        .filter_map(|id| gateway::catalog_model(id, profiles.and_then(|p| p.get(id))))
+        .collect())
+}
+
+fn submission_model<'a>(
+    models: &'a [MediaModel],
+    request: &MediaRequest,
+) -> Result<&'a MediaModel, String> {
+    let p = models
+        .iter()
+        .find(|p| p.id == request.model)
+        .ok_or("此模型不在当前分组授权目录中")?;
+    if request.require_media_profile && p.profile.is_none() {
+        return Err("模型规格已变化，请刷新模型后重新确认参数".into());
+    }
+    validate_request(request, p)?;
+    Ok(p)
 }
 
 fn json_payload(request: &MediaRequest, p: &MediaModel) -> Value {
@@ -1028,6 +1067,10 @@ fn json_payload(request: &MediaRequest, p: &MediaModel) -> Value {
             v["output_compression"] = json!(n);
         }
         return v;
+    }
+    // Video: use gateway profile if available, otherwise fallback to client patterns.
+    if let Some(profile) = &p.profile {
+        return profile.payload(request);
     }
     let mut v = if request.model.starts_with("grok-imagine-video") {
         json!({"model":request.model,"prompt":request.prompt.trim(),"duration":request.duration,"resolution":request.resolution.as_deref().unwrap_or("480p"),"aspect_ratio":request.size})
@@ -1130,7 +1173,7 @@ fn multipart(request: &MediaRequest) -> Result<(String, Vec<u8>), String> {
     }
     let multiple = references.len() > 1;
     for (index, raw) in references.into_iter().enumerate() {
-        let (mime, bytes) = request_reference(&request.model, raw)?;
+        let (mime, bytes) = request_reference(&request.model, false, raw)?;
         let field = if multiple { "image[]" } else { "image" };
         let extension = media_extension(mime)?;
         let filename = if multiple {
@@ -1401,7 +1444,6 @@ pub async fn submit_media_studio(
     let _lock = SUBMIT
         .try_lock()
         .map_err(|_| "已有生成正在提交，请等待结果")?;
-    let p = validate(&request)?;
     let session = login(&state)?;
     let previous = records(&state, &session.owner)?;
     if previous.iter().any(|r| r.id == request.operation_id) {
@@ -1410,13 +1452,8 @@ pub async fn submit_media_studio(
     if previous.len() >= 50 {
         return Err("已有 50 条创作记录，请先删除不需要的记录".into());
     }
-    if !catalog(&state, &session, &request.group)
-        .await?
-        .iter()
-        .any(|m| m.id == request.model)
-    {
-        return Err("此模型不在当前分组授权目录中".into());
-    }
+    let models = catalog(&state, &session, &request.group).await?;
+    let p = submission_model(&models, &request)?;
     let account = yuanheng_client()?;
     let (key, token_id) = ensure_shared_api_token(
         &state,
@@ -1462,13 +1499,13 @@ pub async fn submit_media_studio(
         token_id: Some(token_id),
     };
     persist(&state, &session.owner, &record, true)?;
-    let endpoint = submission_endpoint(&request, &p);
-    let mut builder = submission_builder(&client, &endpoint, &key, &p);
+    let endpoint = submission_endpoint(&request, p);
+    let mut builder = submission_builder(&client, &endpoint, &key, p);
     if endpoint == "/v1/images/edits" {
         let (content_type, bytes) = multipart(&request)?;
         builder = builder.header("Content-Type", content_type).body(bytes);
     } else {
-        builder = builder.json(&json_payload(&request, &p));
+        builder = builder.json(&json_payload(&request, p));
     }
     let result = async {
         same_login(&state, &session)?;
@@ -1875,6 +1912,12 @@ mod tests {
     use super::*;
     use crate::database::Database;
     use std::sync::Arc;
+    fn validate(request: &MediaRequest) -> Result<MediaModel, String> {
+        let p = profile(&request.model).ok_or("当前客户端尚未适配该模型")?;
+        validate_request(request, &p)?;
+        Ok(p)
+    }
+
     #[test]
     fn generation_options_validate_each_model_without_cross_provider_leaks() {
         let mut r = request("gpt-image-2.5-sunburst");
@@ -2169,6 +2212,34 @@ mod tests {
             Some("partner-video")
         );
     }
+    fn video_spec() -> Value {
+        json!({"kind":"video","reference":{"mode":"none"},
+          "duration":{"field":"duration","encoding":"number","min":4,"max":15,"default":4},
+          "resolution":{"field":"resolution","values":["768P","2K"],"default":"768P"},
+          "aspectRatio":{"field":"ratio","values":["16:9","9:16"],"default":"16:9"}})
+    }
+
+    #[test]
+    fn gateway_payload_preserves_reference_shape_and_encoding() {
+        let mut spec = video_spec();
+        spec["reference"] = json!({"mode":"required","field":"images","maxCount":2,"list":true});
+        spec["duration"]["encoding"] = json!("string");
+        spec["aspectRatio"]["field"] = json!("metadata.ratio");
+        let model = gateway::catalog_model("alias", Some(&spec)).unwrap();
+        let mut r = request("MiniMax-H3");
+        r.resolution = Some("768P".into());
+        r.model = "alias".into();
+        assert!(validate_request(&r, &model).is_err());
+        r.reference = Some(png());
+        validate_request(&r, &model).unwrap();
+        let v = json_payload(&r, &model);
+        assert_eq!(v["duration"], "4");
+        assert_eq!(v["metadata"]["ratio"], "16:9");
+        assert_eq!(v["images"], json!([r.reference]));
+        spec["reference"]["field"] = json!("model");
+        assert!(gateway::catalog_model("alias", Some(&spec)).is_none());
+    }
+
     #[tokio::test]
     #[serial_test::serial]
     async fn media_group_catalog_uses_explicit_group_and_rejects_unauthorized_or_stale_login() {
@@ -2199,7 +2270,9 @@ mod tests {
             .route("/api/user/models", get(|AxumState(seen):AxumState<Arc<std::sync::Mutex<Vec<String>>>>, Query(query):Query<HashMap<String,String>>| async move {
                 let group = query.get("group").cloned().unwrap_or_default();
                 seen.lock().unwrap().push(group.clone());
-                Json(json!({"success":true,"data":if group == "partner-video" { vec!["muse-video", "doubao-seedance-2-5-260628", "gpt-6-astra", "flow-video-veo-3.1-lite"] } else { vec!["gpt-image-2.5-sunburst"] }}))
+                assert_eq!(query.get("include").map(String::as_str), Some("media_profiles"));
+                let spec = video_spec();
+                Json(json!({"success":true,"mediaProfileVersion":1,"mediaProfiles":{"MiniMax-H3":spec,"studio-h3":spec}, "data":if group == "partner-video" { vec!["muse-video", "MiniMax-H3","studio-h3","doubao-seedance-2-5-260628", "gpt-6-astra", "flow-video-veo-3.1-lite"] } else { vec!["gpt-image-2.5-sunburst"] }}))
             })).with_state(seen.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -2214,11 +2287,40 @@ mod tests {
         let result = catalog_at(&state, &session, &client, &origin, "partner-video")
             .await
             .unwrap();
-        assert_eq!(result.len(), 2);
         assert_eq!(
             result.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
-            vec!["doubao-seedance-2-5-260628", "muse-video"]
+            vec![
+                "MiniMax-H3",
+                "doubao-seedance-2-5-260628",
+                "muse-video",
+                "studio-h3"
+            ]
         );
+        for id in ["MiniMax-H3", "studio-h3"] {
+            let mut r = request("MiniMax-H3");
+            r.model = id.into();
+            r.require_media_profile = true;
+            r.resolution = Some("768P".into());
+            let selected = submission_model(&result, &r).unwrap();
+            assert_eq!(selected.reference, "none");
+            assert_eq!(
+                json_payload(&r, selected),
+                json!({"model":id,"prompt":"synthetic scene","ratio":"16:9","duration":4,"resolution":"768P"})
+            );
+            r.resolution = None;
+            assert!(submission_model(&result, &r).is_err());
+            r.resolution = Some("1080p".into());
+            assert!(submission_model(&result, &r).is_err());
+            r.resolution = Some("2K".into());
+            r.duration = Some(16);
+            assert!(submission_model(&result, &r).is_err());
+            r.duration = Some(15);
+            r.images = vec!["unexpected".into()];
+            assert!(submission_model(&result, &r).is_err());
+        }
+        let mut stale = request("MiniMax-H3");
+        stale.require_media_profile = true;
+        assert!(submission_model(&[profile("MiniMax-H3").unwrap()], &stale).is_err());
         assert!(
             catalog_at(&state, &session, &client, &origin, "unauthorized")
                 .await
@@ -2453,6 +2555,7 @@ mod tests {
             output_compression: None,
             save_prompt: false,
             group: legacy_group(),
+            require_media_profile: false,
             operation_id: uuid::Uuid::new_v4().to_string(),
             model: model.into(),
             prompt: "synthetic scene".into(),

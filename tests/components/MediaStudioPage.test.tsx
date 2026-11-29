@@ -1,3 +1,7 @@
+import {
+  mediaPreferenceKey,
+  saveMediaPreference,
+} from "@/lib/mediaPreferences";
 import { MEDIA_INSPIRATION } from "@/lib/mediaInspiration";
 import { Profiler } from "react";
 import {
@@ -168,6 +172,96 @@ function pasteImages(files: File[], itemsOnly = false) {
     },
   });
 }
+
+describe("gateway video profiles", () => {
+  it.each([
+    ["MiniMax-H3", undefined],
+    ["studio-h3", "1080p"],
+  ] as const)(
+    "restores %s using the account profile and sends explicit valid parameters",
+    async (id, oldResolution) => {
+      const group = "生图和视频";
+      const spec = {
+        kind: "video",
+        reference: { mode: "none" },
+        duration: {
+          field: "duration",
+          encoding: "number",
+          min: 4,
+          max: 15,
+          default: 4,
+        },
+        resolution: {
+          field: "resolution",
+          values: ["768P", "2K"],
+          default: "768P",
+        },
+        aspectRatio: {
+          field: "ratio",
+          values: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+          default: "16:9",
+        },
+      };
+      mocks.models.mockResolvedValue([
+        ...profiles,
+        {
+          id,
+          kind: "video",
+          reference: "optional",
+          sizes: [],
+          resolutions: [],
+          durations: [],
+          profile: spec,
+        },
+      ]);
+      const scope = JSON.stringify([
+        mocks.account.baseUrl,
+        mocks.account.userId,
+        true,
+      ]);
+      saveMediaPreference(mediaPreferenceKey(scope, "video", group), id, {
+        size: "16:9",
+        duration: 5,
+        resolution: oldResolution,
+      });
+      mount();
+      fireEvent.click(screen.getByRole("tab", { name: "视频生成" }));
+      const resolution = await screen.findByRole("combobox", {
+        name: "分辨率",
+      });
+      expect(resolution).toHaveValue(oldResolution ?? "768P");
+      expect(
+        screen.queryByRole("button", { name: /上传参考图/ }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen
+          .getByRole("combobox", { name: "尺寸或比例" })
+          .querySelectorAll("option"),
+      ).toHaveLength(6);
+      const generate = screen.getByRole("button", { name: "生成" });
+      fireEvent.change(screen.getByRole("textbox", { name: "画面描述" }), {
+        target: { value: "scene" },
+      });
+      if (oldResolution) {
+        expect(generate).toBeDisabled();
+        fireEvent.change(resolution, { target: { value: "2K" } });
+      }
+      expect(generate).toBeEnabled();
+      fireEvent.click(generate);
+      await waitFor(() =>
+        expect(mocks.submit).toHaveBeenCalledWith(
+          expect.objectContaining({
+            model: id,
+            resolution: oldResolution ? "2K" : "768P",
+            duration: 5,
+            reference: null,
+            requireMediaProfile: true,
+          }),
+        ),
+      );
+    },
+  );
+});
 
 describe("media group selection boundaries", () => {
   const groupSelect = () => screen.getByRole("combobox", { name: "模型分组" });
