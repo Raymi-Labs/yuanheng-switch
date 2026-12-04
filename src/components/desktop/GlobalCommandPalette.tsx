@@ -1,4 +1,6 @@
+import { useTranslation } from "react-i18next";
 import {
+  Sparkles,
   Activity,
   BookOpen,
   Blocks,
@@ -41,6 +43,7 @@ interface GlobalCommandPaletteProps {
   activeApp: YuanhengToolId;
   visibleApps: VisibleApps;
   onNavigate: (view: DesktopView) => void;
+  onOpenMcode: () => void;
   onOpenHelp: () => void;
   onSetActiveApp: (app: YuanhengToolId) => void;
 }
@@ -85,9 +88,11 @@ export function GlobalCommandPalette({
   activeApp,
   visibleApps,
   onNavigate,
+  onOpenMcode,
   onOpenHelp,
   onSetActiveApp,
 }: GlobalCommandPaletteProps) {
+  const { t } = useTranslation();
   const { openTopup } = useYuanhengTopup();
 
   const run = (action: () => unknown | Promise<unknown>) => {
@@ -162,6 +167,14 @@ export function GlobalCommandPalette({
               ))}
             </CommandGroup>
             <CommandGroup heading={dt("快捷操作")}>
+              <CommandItem
+                value={`${t("mcode.entry")} mcode new 新版 全新版本 工作台`}
+                onSelect={() => run(onOpenMcode)}
+                className="rounded-lg px-3 py-2.5"
+              >
+                <Sparkles />
+                <span className="text-xs">{t("mcode.entry")}</span>
+              </CommandItem>
               <CommandItem
                 value={`${dt("使用说明")} ${dt("帮助")} help guide`}
                 onSelect={() => run(onOpenHelp)}

@@ -1,4 +1,21 @@
 {
+  "mcode": {
+    "entry": "體驗全新版本",
+    "badge": "全新一代",
+    "title": "體驗全新版本 · {{product}}",
+    "workbenchTitle": "內建多模型 AI 程式開發工作台",
+    "workbenchBody": "免設定外部終端機。可同時執行多個對話，以獨立的 Git 工作樹隔離變更，檢視差異後一鍵提交。",
+    "modelsTitle": "在工作台切換授權模型",
+    "modelsBody": "登入元衡帳號，即可在同一工作台使用已授權的 Claude、GPT、Gemini、DeepSeek、Qwen 等模型，交由不同模型接續工作。",
+    "coexistTitle": "兩個用戶端可獨立並存",
+    "coexistBody": "安裝 Mcode 不會移除目前的用戶端或覆寫其設定。兩者共用元衡帳號與可用餘額，你仍可在目前的用戶端製作圖片與影片、複製聲音及管理外部工具。",
+    "later": "稍後再說",
+    "download": "前往下載全新版本",
+    "direct": "R2 高速下載",
+    "backup": "GitHub 備用線路",
+    "allPlatforms": "所有系統下載頁",
+    "downloadError": "無法開啟下載頁面，請再試一次。"
+  },
   "app": {
     "title": "Meta API",
     "description": "將元衡 API 專案接入本機 AI 程式設計工具"

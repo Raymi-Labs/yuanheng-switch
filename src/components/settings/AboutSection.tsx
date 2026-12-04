@@ -59,6 +59,7 @@ import { ToolInstallRow } from "./ToolInstallRow";
 import { localizeToolVersionError } from "./toolVersionError";
 
 interface AboutSectionProps {
+  onOpenMcode?: (trigger: HTMLElement) => void;
   isPortable: boolean;
 }
 
@@ -228,7 +229,7 @@ function mergeToolVersions(
   return merged;
 }
 
-export function AboutSection({ isPortable }: AboutSectionProps) {
+export function AboutSection({ isPortable, onOpenMcode }: AboutSectionProps) {
   const cliLifecycle = useToolLifecycleState();
   // ... (use hooks as before) ...
   const { t } = useTranslation();
@@ -855,7 +856,18 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenMcode && (
+              <Button
+                size="sm"
+                variant="outline"
+                aria-haspopup="dialog"
+                className="h-8 text-xs"
+                onClick={(event) => onOpenMcode(event.currentTarget)}
+              >
+                {t("mcode.entry")}
+              </Button>
+            )}
             <Button
               type="button"
               variant="outline"

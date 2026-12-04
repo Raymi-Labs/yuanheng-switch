@@ -31,6 +31,7 @@ import {
   UPDATE_STORAGE_KEYS,
   useUpdate,
 } from "@/contexts/UpdateContext";
+import { ThemeProvider } from "@/components/theme-provider";
 import { UpdatePrompt } from "@/components/UpdatePrompt";
 
 // Successful setup fixtures must include the group catalog required by live
@@ -462,6 +463,48 @@ describe("App integration with MSW", { timeout: 15_000 }, () => {
     localStorage.clear();
     toastSuccessMock.mockReset();
     toastErrorMock.mockReset();
+  });
+
+  it("从关于页体验 Mcode 后返回原按钮，并清除工具栏未读点", async ({
+    onTestFinished,
+  }) => {
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    setSettings({ firstRunNoticeConfirmed: true });
+    const user = userEvent.setup();
+    const { default: App } = await import("@/App");
+    vi.stubGlobal("matchMedia", () => ({
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    renderApp(() => (
+      <ThemeProvider>
+        <App />
+      </ThemeProvider>
+    ));
+    await screen.findByRole("heading", { name: "工作台" });
+    expect(screen.getByTestId("mcode-unread")).toBeVisible();
+    fireEvent.keyDown(window, { key: ",", ctrlKey: true });
+    await user.click(
+      await screen.findByRole("tab", { name: i18n.t("common.about") }),
+    );
+    const about = within(await screen.findByRole("tabpanel")).getByRole(
+      "button",
+      {
+        name: i18n.t("mcode.entry"),
+      },
+    );
+    await user.click(about);
+    const dialog = screen.getByRole("dialog", {
+      name: i18n.t("mcode.title", { product: "Mcode" }),
+    });
+    await user.click(
+      within(dialog).getByRole("button", { name: i18n.t("mcode.later") }),
+    );
+    await waitFor(() => expect(about).toHaveFocus());
+    expect(screen.queryByTestId("mcode-unread")).toBeNull();
   });
 
   it("帮助关闭保留子页面，Escape 不触发后台返回", async () => {

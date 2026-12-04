@@ -19,6 +19,43 @@ use std::os::windows::process::CommandExt;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+const MCODE_CATALOG_URL: &str = "https://download.meta-api.vip/mcode/downloads.json";
+const MCODE_CATALOG_MAX_BYTES: usize = 64 * 1024;
+
+#[tauri::command]
+pub async fn fetch_mcode_download_catalog() -> Result<serde_json::Value, String> {
+    let timeout = std::time::Duration::from_secs(5);
+    let response = reqwest::Client::builder()
+        .connect_timeout(timeout)
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| e.to_string())?
+        .get(MCODE_CATALOG_URL)
+        .header(reqwest::header::CACHE_CONTROL, "no-cache")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    read_mcode_catalog(response).await
+}
+
+async fn read_mcode_catalog(mut response: reqwest::Response) -> Result<serde_json::Value, String> {
+    if response.status() != reqwest::StatusCode::OK {
+        return Err(format!(
+            "Unexpected Mcode catalog status: {}",
+            response.status()
+        ));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+        if chunk.len() > MCODE_CATALOG_MAX_BYTES - body.len() {
+            return Err("Mcode catalog exceeds 64 KiB".into());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).map_err(|e| e.to_string())
+}
+
 /// 打开外部链接
 #[tauri::command]
 pub async fn open_external(app: AppHandle, url: String) -> Result<bool, String> {
@@ -4817,6 +4854,28 @@ pub async fn set_window_theme(window: tauri::Window, theme: String) -> Result<()
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn fetch_mcode_catalog_validates_streamed_body() {
+        async fn read(chunks: Vec<Vec<u8>>) -> Result<serde_json::Value, String> {
+            let stream = futures::stream::iter(chunks.into_iter().map(Ok::<_, std::io::Error>));
+            let response = http::Response::new(reqwest::Body::wrap_stream(stream));
+            super::read_mcode_catalog(response.into()).await
+        }
+
+        let padding = vec![b' '; super::MCODE_CATALOG_MAX_BYTES - 2];
+        assert_eq!(
+            read(vec![b"{}".to_vec(), padding.clone()]).await.unwrap(),
+            serde_json::json!({})
+        );
+        assert_eq!(
+            read(vec![b"{}".to_vec(), padding, vec![b' ']])
+                .await
+                .unwrap_err(),
+            "Mcode catalog exceeds 64 KiB"
+        );
+        assert!(read(vec![b"{".to_vec()]).await.is_err());
+    }
+
     #[test]
     fn installer_response_failures_hide_raw_page_and_powershell_details() {
         let page = "#< CLIXML <Objs><S S=\"Error\">secret &lt;script&gt;var x=1</S></Objs>";

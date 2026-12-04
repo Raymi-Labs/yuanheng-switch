@@ -111,7 +111,8 @@ def response_code(error):
     return str(response.get("Error", {}).get("Code", ""))
 
 
-def store_asset(s3, bucket, key, path, expected):
+def store_asset(s3, bucket, key, path, expected, max_bytes=MAX_BYTES):
+    require(0 < path.stat().st_size <= max_bytes, "Invalid immutable asset size")
     data = path.read_bytes()
     sha256 = hashlib.sha256(data).hexdigest()
     require("sha256:" + sha256 == expected["digest"] and len(data) == expected["size"],
@@ -127,12 +128,13 @@ def store_asset(s3, bucket, key, path, expected):
         require(head.get("ContentLength") == len(data), "Refusing to replace a different immutable object")
         stored = s3.get_object(Bucket=bucket, Key=key, IfMatch=head["ETag"])["Body"]
         try:
-            actual = stored.read(MAX_BYTES + 1)
+            actual = stored.read(max_bytes + 1)
         finally:
             stored.close()
         require(hashlib.sha256(actual).hexdigest() == sha256,
                 "Refusing to replace a different immutable object")
-        if head.get("Metadata", {}).get("sha256") == sha256 and head.get("CacheControl") == CACHE_CONTROL:
+        if (head.get("Metadata", {}).get("sha256") == sha256 and head.get("CacheControl") == CACHE_CONTROL
+                and head.get("ContentDisposition") == f'attachment; filename="{path.name}"'):
             return
     condition = {"IfMatch": head["ETag"]} if head else {"IfNoneMatch": "*"}
     s3.put_object(Bucket=bucket, Key=key, Body=data,

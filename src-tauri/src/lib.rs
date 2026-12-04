@@ -1405,6 +1405,7 @@ pub fn run() {
             commands::get_config_dir,
             commands::open_config_folder,
             commands::pick_directory,
+            commands::fetch_mcode_download_catalog,
             commands::open_external,
             commands::get_init_error,
             commands::get_migration_result,

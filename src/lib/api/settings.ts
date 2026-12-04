@@ -363,6 +363,10 @@ export const settingsApi = {
     }
   },
 
+  async getMcodeDownloadCatalog(): Promise<unknown> {
+    return await invoke("fetch_mcode_download_catalog");
+  },
+
   async openExternal(url: string): Promise<void> {
     try {
       const u = new URL(url);
