@@ -11,6 +11,9 @@
     "coexistBody": "安装 Mcode 不会卸载当前客户端或覆盖其配置。两个客户端共用同一元衡账号和可用余额，图片视频创作、声音克隆与外部工具管理仍可在当前客户端继续使用。",
     "later": "稍后再说",
     "download": "前往下载全新版本",
+    "direct": "R2 高速下载",
+    "backup": "GitHub 备用线路",
+    "allPlatforms": "全部系统下载页",
     "downloadError": "无法打开下载页面，请重试。"
   },
   "app": {

@@ -34,7 +34,8 @@ class Storage:
             raise Missing()
         obj = self.objects[Key]
         return {"ContentLength": len(obj["Body"]), "ETag": '"etag"',
-                "Metadata": obj.get("Metadata", {}), "CacheControl": obj.get("CacheControl")}
+                "Metadata": obj.get("Metadata", {}), "CacheControl": obj.get("CacheControl"),
+                "ContentDisposition": obj.get("ContentDisposition")}
 
     def get_object(self, Bucket, Key, IfMatch):
         return {"Body": io.BytesIO(self.objects[Key]["Body"])}

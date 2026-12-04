@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ExternalLink,
@@ -7,7 +7,11 @@ import {
   Monitor,
   Sparkles,
 } from "lucide-react";
-import { MCODE_DOWNLOAD_URL, MCODE_PRODUCT_NAME } from "@/config/yuanhengBrand";
+import {
+  MCODE_DOWNLOAD_URL,
+  MCODE_GITHUB_RELEASES_URL,
+  MCODE_PRODUCT_NAME,
+} from "@/config/yuanhengBrand";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -18,6 +22,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { settingsApi } from "@/lib/api";
+import { selectMcodeDownload } from "@/lib/mcodeDownloads";
 import { toast } from "@/lib/toast";
 
 const seenKey = "yuanheng.mcode-preview-seen.v1";
@@ -91,9 +96,30 @@ export function McodeExperienceDialog({
   experience: Experience;
 }) {
   const { t } = useTranslation();
-  async function download() {
+  const [pkg, setPkg] = useState<ReturnType<typeof selectMcodeDownload>>();
+  useEffect(() => {
+    if (!experience.open) {
+      setPkg(undefined);
+      return;
+    }
+    let cancelled = false;
+    async function loadCatalog() {
+      try {
+        const catalog = await settingsApi.getMcodeDownloadCatalog();
+        if (!cancelled) setPkg(selectMcodeDownload(catalog));
+      } catch {
+        // Both fallback links are already available.
+      }
+    }
+    void loadCatalog();
+    return () => {
+      cancelled = true;
+    };
+  }, [experience.open]);
+
+  async function download(url: string) {
     try {
-      await settingsApi.openExternal(MCODE_DOWNLOAD_URL);
+      await settingsApi.openExternal(url);
     } catch {
       toast.error(t("mcode.downloadError"));
     }
@@ -136,12 +162,30 @@ export function McodeExperienceDialog({
             </li>
           ))}
         </ul>
-        <DialogFooter>
+        <DialogFooter className="flex-wrap gap-2">
           <DialogClose asChild>
             <Button variant="outline">{t("mcode.later")}</Button>
           </DialogClose>
-          <Button onClick={download}>
-            {t("mcode.download")}
+          {pkg && (
+            <Button
+              variant="outline"
+              onClick={() => download(MCODE_DOWNLOAD_URL)}
+            >
+              {t("mcode.allPlatforms")}
+            </Button>
+          )}
+          <Button
+            variant="outline"
+            onClick={() =>
+              download(pkg?.backupUrl ?? MCODE_GITHUB_RELEASES_URL)
+            }
+          >
+            {t("mcode.backup")}
+          </Button>
+          <Button onClick={() => download(pkg?.url ?? MCODE_DOWNLOAD_URL)}>
+            {pkg
+              ? `${t("mcode.direct")} · ${pkg.version} · ${(pkg.size / 1024 ** 2).toFixed(1)} MiB`
+              : t("mcode.download")}
             <ExternalLink aria-hidden="true" className="ml-1.5 h-4 w-4" />
           </Button>
         </DialogFooter>

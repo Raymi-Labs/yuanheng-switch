@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
@@ -45,11 +45,17 @@ function Harness({ palette = false }) {
 
 describe("Mcode experience", () => {
   beforeEach(async () => {
+    vi.spyOn(settingsApi, "getMcodeDownloadCatalog").mockRejectedValue(
+      new Error("offline"),
+    );
     localStorage.clear();
     i18n.addResourceBundle("zh-CN", "translation", zh);
     await i18n.changeLanguage("zh-CN");
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
 
   it("clears the unread dot, returns focus and remembers the visit after remount", async () => {
     const user = userEvent.setup();
@@ -98,11 +104,116 @@ describe("Mcode experience", () => {
     expect(error).toHaveBeenCalledWith(zh.mcode.downloadError);
     await user.click(download);
     expect(external.mock.calls).toEqual([
-      ["https://meta-api.com/mcode"],
-      ["https://meta-api.com/mcode"],
+      ["https://download.meta-api.vip/mcode"],
+      ["https://download.meta-api.vip/mcode"],
     ]);
     expect(error).toHaveBeenCalledTimes(1);
   });
+
+  const filename = "Mcode-0.1.0-arm64.dmg";
+  const landing = "https://download.meta-api.vip/mcode";
+  const url = landing + "/releases/0.1.0/" + filename;
+  const backupUrl =
+    "https://github.com/Raymi-Labs/yuanheng-switch/releases/download/mcode-v0.1.0/" +
+    filename;
+  function mockCatalog(overrides = {}) {
+    vi.stubEnv("TAURI_ENV_PLATFORM", "macos");
+    vi.stubEnv("TAURI_ENV_ARCH", "aarch64");
+    const catalog = {
+      version: "0.1.0",
+      packages: [
+        {
+          id: "macos-arm64",
+          filename,
+          size: 2 ** 20,
+          url,
+          backupUrl,
+          ...overrides,
+        },
+      ],
+    };
+    vi.mocked(settingsApi.getMcodeDownloadCatalog).mockResolvedValue(catalog);
+    return catalog;
+  }
+
+  it("keeps fallback links while loading and ignores a previous opening's result", async () => {
+    const catalog = mockCatalog();
+    let resolve!: (value: unknown) => void;
+    vi.mocked(settingsApi.getMcodeDownloadCatalog)
+      .mockImplementationOnce(
+        () =>
+          new Promise((done) => {
+            resolve = done;
+          }),
+      )
+      .mockRejectedValueOnce(new Error("timeout"));
+    const user = userEvent.setup();
+    render(<Harness />);
+    const trigger = screen.getByRole("button", { name: zh.mcode.entry });
+    await user.click(trigger);
+    expect(
+      screen.getByRole("button", { name: zh.mcode.download }),
+    ).toBeEnabled();
+    expect(screen.getByRole("button", { name: zh.mcode.backup })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: zh.mcode.later }));
+    await user.click(trigger);
+    await act(async () => resolve(catalog));
+    expect(
+      screen.getByRole("button", { name: zh.mcode.download }),
+    ).toBeEnabled();
+    expect(
+      screen.queryByRole("button", { name: zh.mcode.allPlatforms }),
+    ).toBeNull();
+  });
+
+  it("opens the matched installer, mirror and all-platform page", async () => {
+    mockCatalog();
+    const external = vi
+      .spyOn(settingsApi, "openExternal")
+      .mockResolvedValue(undefined);
+    render(<Harness />);
+    await userEvent.click(screen.getByRole("button", { name: zh.mcode.entry }));
+    expect(settingsApi.getMcodeDownloadCatalog).toHaveBeenCalledWith();
+    await userEvent.click(
+      await screen.findByRole("button", { name: /R2.*0.1.0.*1.0 MiB/ }),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: zh.mcode.backup }),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: zh.mcode.allPlatforms }),
+    );
+    expect(external.mock.calls).toEqual([[url], [backupUrl], [landing]]);
+  });
+
+  it.each([
+    undefined,
+    { url: url.replace(".vip", ".vip.example.org") },
+    { backupUrl: backupUrl.replace("/Raymi-Labs/", "/other/") },
+    { url: url + "/../other" },
+  ])(
+    "keeps both fallback lines for an unavailable or untrusted catalog %j",
+    async (overrides) => {
+      if (overrides) mockCatalog(overrides);
+      const external = vi
+        .spyOn(settingsApi, "openExternal")
+        .mockResolvedValue(undefined);
+      render(<Harness />);
+      await userEvent.click(
+        screen.getByRole("button", { name: zh.mcode.entry }),
+      );
+      await userEvent.click(
+        screen.getByRole("button", { name: zh.mcode.download }),
+      );
+      await userEvent.click(
+        screen.getByRole("button", { name: zh.mcode.backup }),
+      );
+      expect(external.mock.calls).toEqual([
+        [landing],
+        ["https://github.com/Raymi-Labs/yuanheng-switch/releases?q=mcode-v"],
+      ]);
+    },
+  );
 
   it("opens the same introduction from a filtered command palette", async () => {
     Object.defineProperty(Element.prototype, "scrollIntoView", {

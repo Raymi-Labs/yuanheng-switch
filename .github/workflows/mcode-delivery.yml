@@ -1,0 +1,233 @@
+name: Mcode signed download delivery
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Mcode stable version
+        required: true
+        type: string
+        default: "0.1.0"
+      mcode_repo:
+        description: Mcode source repository
+        required: true
+        type: string
+        default: Raymi-Labs/mcode
+      mcode_commit:
+        description: Full 40-character Mcode source commit SHA
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  VERSION: ${{ inputs.version }}
+  MCODE_COMMIT: ${{ inputs.mcode_commit }}
+
+jobs:
+  build:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            rust_target: aarch64-apple-darwin
+            mcode_platform: mac
+            mcode_target: dmg
+            mcode_arch: arm64
+            signed: "true"
+            sidecar_name: yuanheng-core
+            suffix: arm64.dmg
+            package_id: macos-arm64
+          - runner: macos-15-intel
+            rust_target: x86_64-apple-darwin
+            mcode_platform: mac
+            mcode_target: dmg
+            mcode_arch: x64
+            signed: "true"
+            sidecar_name: yuanheng-core
+            suffix: x64.dmg
+            package_id: macos-x64
+          - runner: windows-2022
+            rust_target: x86_64-pc-windows-msvc
+            mcode_platform: win
+            mcode_target: nsis
+            mcode_arch: x64
+            signed: "false"
+            sidecar_name: yuanheng-core.exe
+            suffix: x64.exe
+            package_id: windows-x64
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUST_TARGET: ${{ matrix.rust_target }}
+      ARTIFACT_FILENAME: Mcode-${{ inputs.version }}-${{ matrix.suffix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Validate delivery coordinates
+        env:
+          MCODE_REPO: ${{ inputs.mcode_repo }}
+        run: |
+          [[ "$GITHUB_REPOSITORY" == Raymi-Labs/yuanheng-switch && "$MCODE_REPO" == Raymi-Labs/mcode ]]
+          [[ "$MCODE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+      - name: Check out pinned Mcode source
+        env:
+          MCODE_REPO: ${{ inputs.mcode_repo }}
+          MCODE_TOKEN: ${{ secrets.MCODE_REPO_READ_TOKEN }}
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          mkdir mcode-src
+          git -C mcode-src init .
+          git -C mcode-src remote add origin "${GITHUB_SERVER_URL}/${MCODE_REPO}.git"
+          auth=()
+          if [[ -n "$MCODE_TOKEN" ]]; then
+            basic=$(printf 'x-access-token:%s' "$MCODE_TOKEN" | base64 | tr -d '\n')
+            auth=(-c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic $basic")
+          fi
+          git -C mcode-src "${auth[@]}" fetch --no-tags --depth=1 origin "$MCODE_COMMIT"
+          git -C mcode-src sparse-checkout set --no-cone '/*' '!/.repos/'
+          git -C mcode-src -c checkout.workers=0 checkout --detach FETCH_HEAD
+          test "$(git -C mcode-src rev-parse HEAD)" = "$MCODE_COMMIT"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "20"
+          package-manager-cache: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: stable
+          targets: ${{ matrix.rust_target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: "./src-tauri -> target"
+          key: mcode-${{ matrix.rust_target }}
+      - name: Build Core sidecar
+        run: |
+          mkdir -p src-tauri/binaries dist
+          touch "src-tauri/binaries/yuanheng-core-$RUST_TARGET${{ matrix.mcode_platform == 'win' && '.exe' || '' }}"
+          cargo build --release --locked --manifest-path src-tauri/Cargo.toml --target "$RUST_TARGET" --bin yuanheng-core
+      - name: Select Mcode's Node runtime for TypeScript entry points
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: mcode-src/package.json
+          package-manager-cache: false
+      - name: Install Vite Plus on macOS
+        if: runner.os == 'macOS'
+        run: |
+          export VP_HOME="$HOME/.vite-plus"
+          export VP_NODE_MANAGER=yes
+          echo "VP_HOME=$VP_HOME" >> "$GITHUB_ENV"
+          echo "VP_NODE_MANAGER=$VP_NODE_MANAGER" >> "$GITHUB_ENV"
+          echo "$VP_HOME/bin" >> "$GITHUB_PATH"
+          curl -fsSL https://vite.plus | bash
+          "$VP_HOME/bin/vp" --version
+      - name: Install Vite Plus on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:VP_HOME = "$env:USERPROFILE\.vite-plus"
+          $env:VP_NODE_MANAGER = "yes"
+          "VP_HOME=$env:VP_HOME" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "VP_NODE_MANAGER=$env:VP_NODE_MANAGER" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "$env:VP_HOME\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          irm https://vite.plus/ps1 | iex
+          & "$env:VP_HOME\bin\vp.exe" --version
+      - run: vp i
+        working-directory: mcode-src
+      - name: Build installer and verify macOS signatures and tickets
+        working-directory: mcode-src
+        env:
+          CSC_LINK: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE || '' }}
+          CSC_KEY_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
+        run: |
+          signed=()
+          if [[ '${{ matrix.signed }}' == true ]]; then
+            for key in CSC_LINK CSC_KEY_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+              [[ -n "${!key}" ]] || { echo "::error::Missing $key"; exit 1; }
+            done
+            [[ "$APPLE_SIGNING_IDENTITY" == "Developer ID Application: "* && "$APPLE_SIGNING_IDENTITY" == *"($APPLE_TEAM_ID)" ]]
+            # electron-builder selects the certificate class and rejects a class prefix in CSC_NAME.
+            export CSC_NAME="${APPLE_SIGNING_IDENTITY#Developer ID Application: }"
+            export APPLE_APP_SPECIFIC_PASSWORD="$APPLE_PASSWORD"
+            notary=(--apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID")
+            xcrun notarytool history "${notary[@]}" --output-format json >/dev/null
+            signed+=(--signed)
+          fi
+          SIDECAR_PATH="$GITHUB_WORKSPACE/src-tauri/target/$RUST_TARGET/release/${{ matrix.sidecar_name }}"
+          node scripts/build-desktop-artifact.ts --platform "${{ matrix.mcode_platform }}" \
+            --target "${{ matrix.mcode_target }}" --arch "${{ matrix.mcode_arch }}" \
+            --build-version "$VERSION" --yuanheng-core "$SIDECAR_PATH" --output-dir ../packages "${signed[@]}"
+          shopt -s nullglob
+          [[ -f "../packages/$ARTIFACT_FILENAME" ]]
+          mkdir ../out
+          mv "../packages/$ARTIFACT_FILENAME" "../out/$ARTIFACT_FILENAME"
+          if [[ '${{ matrix.signed }}' == true ]]; then
+            dmg="../out/$ARTIFACT_FILENAME"
+            mountpoint=$(mktemp -d)
+            hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" "$dmg"
+            trap 'hdiutil detach "$mountpoint"' EXIT
+            apps=("$mountpoint"/*.app)
+            [[ ${#apps[@]} == 1 ]]
+            codesign --verify --deep --strict "${apps[0]}"
+            codesign --display --verbose=4 "${apps[0]}" 2>&1 | grep -Fx "Authority=$APPLE_SIGNING_IDENTITY"
+            hdiutil detach "$mountpoint"
+            trap - EXIT
+            if ! xcrun stapler validate "$dmg"; then
+              xcrun notarytool submit "$dmg" "${notary[@]}" --wait
+              xcrun stapler staple "$dmg"
+            fi
+            xcrun stapler validate "$dmg"
+          fi
+      - run: python3 scripts/sync-mcode-r2.py "$VERSION" --stage "${{ matrix.package_id }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mcode-${{ matrix.package_id }}
+          path: out/*
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  deliver:
+    runs-on: ubuntu-24.04
+    needs: build
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    concurrency:
+      group: mcode-download-delivery
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          path: artifacts
+          pattern: mcode-*
+          merge-multiple: false
+          digest-mismatch: error
+      - name: Validate receipts and verify all six assets before publishing
+        run: python3 scripts/sync-mcode-r2.py "$VERSION" --publish artifacts
+      - name: Install R2 dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/mcode-r2"
+          "$RUNNER_TEMP/mcode-r2/bin/pip" install -r scripts/r2-requirements.txt
+      - name: Publish and verify public installers, landing pages and catalog
+        env:
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          R2_BUCKET: yuanheng-desktop-downloads
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: '"$RUNNER_TEMP/mcode-r2/bin/python" scripts/sync-mcode-r2.py "$VERSION"'

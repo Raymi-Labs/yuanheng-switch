@@ -11,6 +11,9 @@
     "coexistBody": "Installing Mcode keeps this client and its settings intact. Both apps share your YuanHeng account and available balance. You can still create images and videos, clone voices and manage external tools here.",
     "later": "Maybe later",
     "download": "Go to download",
+    "direct": "Download via R2",
+    "backup": "GitHub mirror",
+    "allPlatforms": "All platforms",
     "downloadError": "Couldn’t open the download page. Please try again."
   },
   "app": {
