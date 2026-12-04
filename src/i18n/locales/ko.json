@@ -1,4 +1,18 @@
 {
+  "mcode": {
+    "entry": "새 버전 체험하기",
+    "badge": "차세대",
+    "title": "새 버전 체험하기 · {{product}}",
+    "workbenchTitle": "앱에 내장된 AI 코딩 작업 공간",
+    "workbenchBody": "외부 터미널 설정 없이 여러 스레드를 동시에 실행할 수 있습니다. 별도의 Git 작업 트리에서 변경 사항을 분리하고, 차이를 눈으로 확인한 뒤 클릭 한 번으로 커밋하세요.",
+    "modelsTitle": "작업 중 모델 전환",
+    "modelsBody": "위안헝 계정으로 로그인하면 Claude, GPT, Gemini, DeepSeek, Qwen 등 사용 권한이 있는 모델을 호출하고 같은 작업 공간에서 다른 모델에 작업을 이어 맡길 수 있습니다.",
+    "coexistTitle": "두 앱을 함께 사용",
+    "coexistBody": "Mcode를 설치해도 현재 앱과 설정은 그대로 유지됩니다. 두 앱은 같은 위안헝 계정과 사용 가능 잔액을 공유합니다. 이미지·동영상 제작, 음성 복제, 외부 도구 관리는 현재 앱에서 계속 이용할 수 있습니다.",
+    "later": "나중에",
+    "download": "다운로드 페이지로 이동",
+    "downloadError": "다운로드 페이지를 열 수 없습니다. 다시 시도해 주세요."
+  },
   "app": {
     "title": "Meta API",
     "description": "YuanHeng API 프로젝트를 로컬 AI 코딩 도구와 연결하세요"

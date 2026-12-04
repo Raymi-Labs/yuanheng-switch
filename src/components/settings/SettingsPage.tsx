@@ -69,6 +69,7 @@ interface SettingsDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onImportSuccess?: () => void | Promise<void>;
+  onOpenMcode?: (trigger: HTMLElement) => void;
   defaultTab?: string;
 }
 
@@ -76,6 +77,7 @@ export function SettingsPage({
   open,
   onOpenChange,
   onImportSuccess,
+  onOpenMcode,
   defaultTab = "general",
 }: SettingsDialogProps) {
   const { t } = useTranslation();
@@ -570,7 +572,10 @@ export function SettingsPage({
               </TabsContent>
 
               <TabsContent value="about" className="mt-0 pb-8">
-                <AboutSection isPortable={isPortable} />
+                <AboutSection
+                  isPortable={isPortable}
+                  onOpenMcode={onOpenMcode}
+                />
               </TabsContent>
 
               <TabsContent value="usage" className="mt-0 pb-8">

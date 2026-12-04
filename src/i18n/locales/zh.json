@@ -1,4 +1,18 @@
 {
+  "mcode": {
+    "entry": "体验全新版本",
+    "badge": "全新一代",
+    "title": "体验全新版本 · {{product}}",
+    "workbenchTitle": "内置全模型 AI 编程工作台",
+    "workbenchBody": "无需配置外部终端。在应用内并行运行多个线程，用独立的 Git 工作树隔离改动，查看可视化差异并一键提交。",
+    "modelsTitle": "平台全模型即选即用",
+    "modelsBody": "登录元衡账号，即可在同一工作台调用已获授权的 Claude、GPT、Gemini、DeepSeek、Qwen 等模型，让不同模型接力完成任务。",
+    "coexistTitle": "双端独立无损并存",
+    "coexistBody": "安装 Mcode 不会卸载当前客户端或覆盖其配置。两个客户端共用同一元衡账号和可用余额，图片视频创作、声音克隆与外部工具管理仍可在当前客户端继续使用。",
+    "later": "稍后再说",
+    "download": "前往下载全新版本",
+    "downloadError": "无法打开下载页面，请重试。"
+  },
   "app": {
     "title": "Meta API",
     "description": "把元衡 API 项目接入本地 AI 编程工具"

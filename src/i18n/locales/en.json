@@ -1,4 +1,18 @@
 {
+  "mcode": {
+    "entry": "Try the new version",
+    "badge": "New Generation",
+    "title": "Try the new version · {{product}}",
+    "workbenchTitle": "A built-in AI coding workspace",
+    "workbenchBody": "Run threads in parallel, isolate changes in separate Git worktrees, review visual diffs and commit in one click. No external terminal setup is required.",
+    "modelsTitle": "Switch models as you work",
+    "modelsBody": "Sign in with your YuanHeng account to use authorized models such as Claude, GPT, Gemini, DeepSeek and Qwen. Hand a task from one model to another in the same workspace.",
+    "coexistTitle": "Keep using both apps",
+    "coexistBody": "Installing Mcode keeps this client and its settings intact. Both apps share your YuanHeng account and available balance. You can still create images and videos, clone voices and manage external tools here.",
+    "later": "Maybe later",
+    "download": "Go to download",
+    "downloadError": "Couldn’t open the download page. Please try again."
+  },
   "app": {
     "title": "Meta API",
     "description": "Connect YuanHeng API projects to local AI coding tools"

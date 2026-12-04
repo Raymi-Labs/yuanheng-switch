@@ -70,6 +70,11 @@ import AgentsDefaultsPanel from "@/components/openclaw/AgentsDefaultsPanel";
 import HermesMemoryPanel from "@/components/hermes/HermesMemoryPanel";
 
 import { DesktopSidebar } from "@/components/desktop/DesktopSidebar";
+import {
+  McodeExperienceButton,
+  McodeExperienceDialog,
+  useMcodeExperience,
+} from "@/components/desktop/McodeExperienceDialog";
 import { GlobalCommandPalette } from "@/components/desktop/GlobalCommandPalette";
 import { WorkspaceDashboard } from "@/components/desktop/WorkspaceDashboard";
 import { ToolsPage } from "@/components/desktop/ToolsPage";
@@ -228,6 +233,7 @@ function App() {
   const [envConflicts, setEnvConflicts] = useState<EnvConflict[]>([]);
   const [showEnvBanner, setShowEnvBanner] = useState(false);
   const [isWindowMaximized, setIsWindowMaximized] = useState(false);
+  const mcode = useMcodeExperience();
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
 
@@ -403,7 +409,7 @@ function App() {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (helpOpen) return;
+      if (helpOpen || mcode.open) return;
       if (event.key.toLowerCase() === "k" && (event.metaKey || event.ctrlKey)) {
         event.preventDefault();
         setCommandPaletteOpen((current) => !current);
@@ -426,7 +432,7 @@ function App() {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [view, helpOpen]);
+  }, [view, helpOpen, mcode.open]);
 
   useEffect(() => {
     if (!IS_TAURI_RUNTIME) return;
@@ -531,6 +537,7 @@ function App() {
         return (
           <div className="h-full">
             <SettingsPage
+              onOpenMcode={mcode.show}
               open
               onOpenChange={() => navigate("home")}
               defaultTab={settingsDefaultTab}
@@ -879,6 +886,7 @@ function App() {
                 className="flex items-center gap-1.5"
                 style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
               >
+                <McodeExperienceButton experience={mcode} />
                 <button
                   type="button"
                   onClick={() => setCommandPaletteOpen(true)}
@@ -932,7 +940,9 @@ function App() {
         </div>
       )}
 
+      <McodeExperienceDialog experience={mcode} />
       <GlobalCommandPalette
+        onOpenMcode={mcode.show}
         open={commandPaletteOpen}
         onOpenChange={setCommandPaletteOpen}
         activeApp={activeTool}
