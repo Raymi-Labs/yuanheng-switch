@@ -14,7 +14,8 @@
     "direct": "Download via R2",
     "backup": "GitHub mirror",
     "allPlatforms": "All platforms",
-    "downloadError": "Couldn’t open the download page. Please try again."
+    "downloadError": "Couldn’t open the download page. Please try again.",
+    "primary": "Official fast download"
   },
   "app": {
     "title": "Meta API",

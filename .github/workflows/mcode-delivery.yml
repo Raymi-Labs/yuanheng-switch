@@ -149,6 +149,7 @@ jobs:
           APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
           APPLE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_PASSWORD || '' }}
           APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
+          MCODE_DESKTOP_UPDATE_FEED_URL: https://download.meta-api.vip/mcode/update
         run: |
           signed=()
           if [[ '${{ matrix.signed }}' == true ]]; then
@@ -168,25 +169,61 @@ jobs:
             --target "${{ matrix.mcode_target }}" --arch "${{ matrix.mcode_arch }}" \
             --build-version "$VERSION" --yuanheng-core "$SIDECAR_PATH" --output-dir ../packages "${signed[@]}"
           shopt -s nullglob
-          [[ -f "../packages/$ARTIFACT_FILENAME" ]]
           mkdir ../out
-          mv "../packages/$ARTIFACT_FILENAME" "../out/$ARTIFACT_FILENAME"
+          if [[ '${{ matrix.mcode_platform }}' == mac ]]; then
+            arch='${{ matrix.mcode_arch }}'
+            dmg_name="Mcode-${VERSION}-${arch}.dmg"
+            zip_name="Mcode-${VERSION}-${arch}.zip"
+            blockmap_name="${zip_name}.blockmap"
+            for artifact in "$dmg_name" "$zip_name" "$blockmap_name" "latest-mac.yml"; do
+              [[ -f "../packages/$artifact" ]] || { echo "::error::Missing generated macOS update asset: $artifact"; exit 1; }
+            done
+            mv "../packages/$dmg_name" "../packages/$zip_name" "../packages/$blockmap_name" ../out/
+          else
+            exe_name="Mcode-${VERSION}-x64.exe"
+            blockmap_name="${exe_name}.blockmap"
+            for artifact in "$exe_name" "$blockmap_name" "latest.yml"; do
+              [[ -f "../packages/$artifact" ]] || { echo "::error::Missing generated Windows update asset: $artifact"; exit 1; }
+            done
+            grep -F "$exe_name" ../packages/latest.yml >/dev/null
+            mv "../packages/$exe_name" "../packages/$blockmap_name" ../out/
+          fi
           if [[ '${{ matrix.signed }}' == true ]]; then
-            dmg="../out/$ARTIFACT_FILENAME"
+            dmg="../out/Mcode-${VERSION}-${{ matrix.mcode_arch }}.dmg"
             mountpoint=$(mktemp -d)
+            extraction=$(mktemp -d)
+            cleanup() {
+              hdiutil detach "$mountpoint" >/dev/null 2>&1 || true
+              rm -rf "$mountpoint" "$extraction"
+            }
+            trap cleanup EXIT
+            verify_update_feed() {
+              local update_yaml="$1/Contents/Resources/app-update.yml"
+              [[ -f "$update_yaml" ]]
+              grep -Fx 'provider: generic' "$update_yaml"
+              grep -Fx 'url: https://download.meta-api.vip/mcode/update' "$update_yaml"
+            }
             hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" "$dmg"
-            trap 'hdiutil detach "$mountpoint"' EXIT
             apps=("$mountpoint"/*.app)
             [[ ${#apps[@]} == 1 ]]
             codesign --verify --deep --strict "${apps[0]}"
             codesign --display --verbose=4 "${apps[0]}" 2>&1 | grep -Fx "Authority=$APPLE_SIGNING_IDENTITY"
+            verify_update_feed "${apps[0]}"
             hdiutil detach "$mountpoint"
-            trap - EXIT
             if ! xcrun stapler validate "$dmg"; then
               xcrun notarytool submit "$dmg" "${notary[@]}" --wait
               xcrun stapler staple "$dmg"
             fi
             xcrun stapler validate "$dmg"
+            ditto -x -k "../out/Mcode-${VERSION}-${{ matrix.mcode_arch }}.zip" "$extraction"
+            apps=("$extraction"/*.app)
+            [[ ${#apps[@]} == 1 ]]
+            codesign --verify --deep --strict "${apps[0]}"
+            codesign --display --verbose=4 "${apps[0]}" 2>&1 | grep -Fx "Authority=$APPLE_SIGNING_IDENTITY"
+            xcrun stapler validate "${apps[0]}"
+            verify_update_feed "${apps[0]}"
+            trap - EXIT
+            cleanup
           fi
       - run: python3 scripts/sync-mcode-r2.py "$VERSION" --stage "${{ matrix.package_id }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -218,7 +255,7 @@ jobs:
           pattern: mcode-*
           merge-multiple: false
           digest-mismatch: error
-      - name: Validate receipts and verify all six assets before publishing
+      - name: Validate receipts and verify all release assets before publishing
         run: python3 scripts/sync-mcode-r2.py "$VERSION" --publish artifacts
       - name: Install R2 dependencies
         run: |

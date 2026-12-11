@@ -19,23 +19,60 @@ use std::os::windows::process::CommandExt;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-const MCODE_CATALOG_URL: &str = "https://download.meta-api.vip/mcode/downloads.json";
 const MCODE_CATALOG_MAX_BYTES: usize = 64 * 1024;
+const MCODE_CATALOG_SOURCES: [(&str, &str); 2] = [
+    ("https://meta-api.com/mcode/downloads.json", "meta-api.com"),
+    (
+        "https://download.meta-api.vip/mcode/downloads.json",
+        "download.meta-api.vip",
+    ),
+];
+const MCODE_MAX_PACKAGE_BYTES: u64 = 512 * 1024 * 1024;
 
 #[tauri::command]
 pub async fn fetch_mcode_download_catalog() -> Result<serde_json::Value, String> {
     let timeout = std::time::Duration::from_secs(5);
-    let response = reqwest::Client::builder()
+    let client = reqwest::Client::builder()
         .connect_timeout(timeout)
         .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .map_err(|e| e.to_string())?
-        .get(MCODE_CATALOG_URL)
+        .map_err(|e| e.to_string())?;
+    let (source, catalog) = fetch_mcode_catalog_with_fallback(|url| {
+        let client = client.clone();
+        async move { fetch_mcode_catalog(&client, url).await }
+    })
+    .await?;
+    Ok(serde_json::json!({ "source": source, "catalog": catalog }))
+}
+
+async fn fetch_mcode_catalog_with_fallback<F, Fut>(
+    mut fetch: F,
+) -> Result<(String, serde_json::Value), String>
+where
+    F: FnMut(&'static str) -> Fut,
+    Fut: std::future::Future<Output = Result<serde_json::Value, String>>,
+{
+    let mut last_error = "Mcode 下载目录不可用".to_string();
+    for (url, source) in MCODE_CATALOG_SOURCES {
+        match fetch(url).await {
+            Ok(catalog) => return Ok((source.to_string(), catalog)),
+            Err(error) => last_error = error,
+        }
+    }
+    Err(last_error)
+}
+
+async fn fetch_mcode_catalog(
+    client: &reqwest::Client,
+    url: &str,
+) -> Result<serde_json::Value, String> {
+    let response = client
+        .get(url)
         .header(reqwest::header::CACHE_CONTROL, "no-cache")
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|_| "请求 Mcode 下载目录失败".to_string())?;
     read_mcode_catalog(response).await
 }
 
@@ -47,13 +84,97 @@ async fn read_mcode_catalog(mut response: reqwest::Response) -> Result<serde_jso
         ));
     }
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
-        if chunk.len() > MCODE_CATALOG_MAX_BYTES - body.len() {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "读取 Mcode 下载目录失败")?
+    {
+        if chunk.len() > MCODE_CATALOG_MAX_BYTES.saturating_sub(body.len()) {
             return Err("Mcode catalog exceeds 64 KiB".into());
         }
         body.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&body).map_err(|e| e.to_string())
+    let catalog: serde_json::Value =
+        serde_json::from_slice(&body).map_err(|_| "Mcode 下载目录 JSON 无效".to_string())?;
+    validate_mcode_catalog(&catalog)?;
+    Ok(catalog)
+}
+
+fn validate_mcode_catalog(catalog: &serde_json::Value) -> Result<(), String> {
+    let invalid = || "Mcode 下载目录结构无效".to_string();
+    let version = catalog
+        .get("version")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(invalid)?;
+    let parts: Vec<_> = version.split('.').collect();
+    if parts.len() != 3
+        || parts
+            .iter()
+            .any(|part| part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return Err(invalid());
+    }
+    let published_at = catalog
+        .get("pubDate")
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| chrono::DateTime::parse_from_rfc3339(value).is_ok())
+        .ok_or_else(invalid)?;
+    if published_at.is_empty() {
+        return Err(invalid());
+    }
+    let packages = catalog
+        .get("packages")
+        .and_then(serde_json::Value::as_array)
+        .filter(|packages| packages.len() == 3)
+        .ok_or_else(invalid)?;
+    let expected = [
+        ("macos-arm64", "macos", "arm64", "arm64.dmg"),
+        ("macos-x64", "macos", "x64", "x64.dmg"),
+        ("windows-x64", "windows", "x64", "x64.exe"),
+    ];
+    for (id, os, arch, suffix) in expected {
+        let mut matching = packages
+            .iter()
+            .filter(|package| package.get("id").and_then(serde_json::Value::as_str) == Some(id));
+        let package = matching.next().ok_or_else(invalid)?;
+        if matching.next().is_some() {
+            return Err(invalid());
+        }
+        let filename = format!("Mcode-{version}-{suffix}");
+        let expected_r2 =
+            format!("https://download.meta-api.vip/mcode/releases/{version}/{filename}");
+        let expected_direct = format!("https://meta-api.com/mcode/releases/{version}/{filename}");
+        let expected_backup = format!(
+            "https://github.com/Raymi-Labs/yuanheng-switch/releases/download/mcode-v{version}/{filename}"
+        );
+        let digest = package
+            .get("sha256")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(invalid)?;
+        let size = package
+            .get("size")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(invalid)?;
+        if package.get("os").and_then(serde_json::Value::as_str) != Some(os)
+            || package.get("arch").and_then(serde_json::Value::as_str) != Some(arch)
+            || package.get("filename").and_then(serde_json::Value::as_str) != Some(&filename)
+            || package.get("url").and_then(serde_json::Value::as_str) != Some(&expected_r2)
+            || package.get("backupUrl").and_then(serde_json::Value::as_str)
+                != Some(&expected_backup)
+            || package
+                .get("directUrl")
+                .is_some_and(|value| value.as_str() != Some(&expected_direct))
+            || digest.len() != 64
+            || !digest
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+            || size == 0
+            || size > MCODE_MAX_PACKAGE_BYTES
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
 }
 
 /// 打开外部链接
@@ -4854,26 +4975,82 @@ pub async fn set_window_theme(window: tauri::Window, theme: String) -> Result<()
 
 #[cfg(test)]
 mod tests {
+    fn mcode_catalog_fixture() -> serde_json::Value {
+        serde_json::json!({
+            "version": "0.1.0",
+            "pubDate": "2026-12-12T00:00:00Z",
+            "packages": [
+                {"id":"macos-arm64","os":"macos","arch":"arm64","filename":"Mcode-0.1.0-arm64.dmg","size":1,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","url":"https://download.meta-api.vip/mcode/releases/0.1.0/Mcode-0.1.0-arm64.dmg","directUrl":"https://meta-api.com/mcode/releases/0.1.0/Mcode-0.1.0-arm64.dmg","backupUrl":"https://github.com/Raymi-Labs/yuanheng-switch/releases/download/mcode-v0.1.0/Mcode-0.1.0-arm64.dmg"},
+                {"id":"macos-x64","os":"macos","arch":"x64","filename":"Mcode-0.1.0-x64.dmg","size":1,"sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","url":"https://download.meta-api.vip/mcode/releases/0.1.0/Mcode-0.1.0-x64.dmg","directUrl":"https://meta-api.com/mcode/releases/0.1.0/Mcode-0.1.0-x64.dmg","backupUrl":"https://github.com/Raymi-Labs/yuanheng-switch/releases/download/mcode-v0.1.0/Mcode-0.1.0-x64.dmg"},
+                {"id":"windows-x64","os":"windows","arch":"x64","filename":"Mcode-0.1.0-x64.exe","size":1,"sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","url":"https://download.meta-api.vip/mcode/releases/0.1.0/Mcode-0.1.0-x64.exe","directUrl":"https://meta-api.com/mcode/releases/0.1.0/Mcode-0.1.0-x64.exe","backupUrl":"https://github.com/Raymi-Labs/yuanheng-switch/releases/download/mcode-v0.1.0/Mcode-0.1.0-x64.exe"}
+            ]
+        })
+    }
+
     #[tokio::test]
-    async fn fetch_mcode_catalog_validates_streamed_body() {
-        async fn read(chunks: Vec<Vec<u8>>) -> Result<serde_json::Value, String> {
+    async fn mcode_catalog_falls_back_when_primary_returns_spa_or_invalid_json() {
+        use std::sync::{Arc, Mutex};
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let observed = calls.clone();
+        let expected = mcode_catalog_fixture();
+        let result = super::fetch_mcode_catalog_with_fallback(move |url| {
+            observed.lock().unwrap().push(url.to_string());
+            let expected = expected.clone();
+            async move {
+                if url == super::MCODE_CATALOG_SOURCES[0].0 {
+                    Err("Mcode 下载目录 JSON 无效".into())
+                } else {
+                    Ok(expected)
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(result.0, "download.meta-api.vip");
+        assert_eq!(result.1, mcode_catalog_fixture());
+        assert_eq!(
+            *calls.lock().unwrap(),
+            super::MCODE_CATALOG_SOURCES
+                .iter()
+                .map(|(url, _)| url.to_string())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[tokio::test]
+    async fn fetch_mcode_catalog_validates_streamed_body_and_package_contract() {
+        async fn read(status: u16, chunks: Vec<Vec<u8>>) -> Result<serde_json::Value, String> {
             let stream = futures::stream::iter(chunks.into_iter().map(Ok::<_, std::io::Error>));
-            let response = http::Response::new(reqwest::Body::wrap_stream(stream));
+            let response = http::Response::builder()
+                .status(status)
+                .body(reqwest::Body::wrap_stream(stream))
+                .unwrap();
             super::read_mcode_catalog(response.into()).await
         }
 
-        let padding = vec![b' '; super::MCODE_CATALOG_MAX_BYTES - 2];
+        let body = serde_json::to_vec(&mcode_catalog_fixture()).unwrap();
+        let padding = vec![b' '; super::MCODE_CATALOG_MAX_BYTES - body.len()];
+        let accepted = read(200, vec![body.clone(), padding.clone()])
+            .await
+            .unwrap();
+        assert_eq!(accepted, mcode_catalog_fixture());
         assert_eq!(
-            read(vec![b"{}".to_vec(), padding.clone()]).await.unwrap(),
-            serde_json::json!({})
-        );
-        assert_eq!(
-            read(vec![b"{}".to_vec(), padding, vec![b' ']])
+            read(200, vec![body, padding, vec![b' ']])
                 .await
                 .unwrap_err(),
             "Mcode catalog exceeds 64 KiB"
         );
-        assert!(read(vec![b"{".to_vec()]).await.is_err());
+        assert!(read(200, vec![b"<!doctype html>".to_vec()]).await.is_err());
+        assert!(read(404, vec![b"{}".to_vec()]).await.is_err());
+        let mut invalid = mcode_catalog_fixture();
+        invalid["packages"][0]["directUrl"] = "https://meta-api.com.evil.test/file".into();
+        assert!(super::validate_mcode_catalog(&invalid).is_err());
+        invalid = mcode_catalog_fixture();
+        invalid["packages"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("directUrl");
+        assert!(super::validate_mcode_catalog(&invalid).is_ok());
     }
 
     #[test]

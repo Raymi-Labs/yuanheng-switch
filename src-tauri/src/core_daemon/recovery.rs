@@ -13,14 +13,14 @@ use std::time::{Duration, Instant};
 const TCP_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ProcessState {
+pub(super) enum ProcessState {
     Alive,
     Exited,
     Unknown,
 }
 
 #[cfg(unix)]
-fn process_state(pid: u32) -> ProcessState {
+pub(super) fn process_state(pid: u32) -> ProcessState {
     let Some(pid) = i32::try_from(pid).ok().filter(|pid| *pid > 0) else {
         return ProcessState::Unknown;
     };
@@ -296,7 +296,7 @@ fn run_launchctl(args: &[&str]) -> Result<LaunchctlOutput, String> {
 
 #[cfg(target_os = "macos")]
 #[derive(Debug, PartialEq, Eq)]
-enum LaunchdState {
+pub(super) enum LaunchdState {
     Absent,
     Registered { pid: Option<u32> },
 }
@@ -381,8 +381,56 @@ fn inspect_launchd(
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn validate_launchd_config(config_dir: &Path) -> Result<(), String> {
-    inspect_launchd(config_dir, &super::launchd_domain(), &mut run_launchctl).map(|_| ())
+pub(super) fn launchd_state(config_dir: &Path) -> Result<LaunchdState, String> {
+    inspect_launchd(config_dir, &super::launchd_domain(), &mut run_launchctl)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn detached_args_match(dir: &Path, pid: u32) -> bool {
+    process_arguments(pid).is_some_and(|args| {
+        matches!(args.as_slice(), [_, run, flag, config]
+        if run == "run" && flag == "--config-dir" && same_path(Path::new(config), dir))
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn process_arguments(pid: u32) -> Option<Vec<String>> {
+    let pid = i32::try_from(pid).ok().filter(|pid| *pid > 0)?;
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let mut size = 1024 * 1024usize;
+    let mut bytes = vec![0u8; size];
+    let result = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            bytes.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if result != 0 || size < std::mem::size_of::<i32>() {
+        return None;
+    }
+    bytes.truncate(size);
+    let argc = i32::from_ne_bytes(bytes[..4].try_into().ok()?);
+    if !(1..=64).contains(&argc) {
+        return None;
+    }
+    let mut cursor = 4;
+    while cursor < size && bytes[cursor] != 0 {
+        cursor += 1;
+    }
+    while cursor < size && bytes[cursor] == 0 {
+        cursor += 1;
+    }
+    let mut args = Vec::with_capacity(argc as usize);
+    for _ in 0..argc {
+        let end = bytes.get(cursor..)?.iter().position(|byte| *byte == 0)? + cursor;
+        args.push(String::from_utf8(bytes.get(cursor..end)?.to_vec()).ok()?);
+        cursor = end + 1;
+    }
+    Some(args)
 }
 
 #[cfg(target_os = "macos")]
@@ -448,6 +496,8 @@ mod tests {
                 port,
                 binary_id: "synthetic".into(),
                 updated_at: String::new(),
+                #[cfg(target_os = "macos")]
+                detached_identity: None,
             })
             .unwrap(),
         )

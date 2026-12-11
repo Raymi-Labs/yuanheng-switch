@@ -167,10 +167,7 @@ export function McodeExperienceDialog({
             <Button variant="outline">{t("mcode.later")}</Button>
           </DialogClose>
           {pkg && (
-            <Button
-              variant="outline"
-              onClick={() => download(MCODE_DOWNLOAD_URL)}
-            >
+            <Button variant="outline" onClick={() => download(pkg.landingUrl)}>
               {t("mcode.allPlatforms")}
             </Button>
           )}
@@ -184,7 +181,7 @@ export function McodeExperienceDialog({
           </Button>
           <Button onClick={() => download(pkg?.url ?? MCODE_DOWNLOAD_URL)}>
             {pkg
-              ? `${t("mcode.direct")} · ${pkg.version} · ${(pkg.size / 1024 ** 2).toFixed(1)} MiB`
+              ? `${t(pkg.source === "meta-api.com" ? "mcode.primary" : "mcode.direct")} · ${pkg.version} · ${(pkg.size / 1024 ** 2).toFixed(1)} MiB`
               : t("mcode.download")}
             <ExternalLink aria-hidden="true" className="ml-1.5 h-4 w-4" />
           </Button>

@@ -14,7 +14,8 @@
     "direct": "R2 高速ダウンロード",
     "backup": "GitHub ミラー",
     "allPlatforms": "全 OS のダウンロード",
-    "downloadError": "ダウンロードページを開けませんでした。もう一度お試しください。"
+    "downloadError": "ダウンロードページを開けませんでした。もう一度お試しください。",
+    "primary": "公式高速ダウンロード"
   },
   "app": {
     "title": "Meta API",

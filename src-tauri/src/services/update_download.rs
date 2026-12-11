@@ -1,7 +1,7 @@
 //! Bounded, resumable downloads of the same signed release from the direct mirror, R2 and GitHub.
 //! The Tauri installer is only called after verification with its configured key.
 use base64::{engine::general_purpose::STANDARD, Engine};
-use futures::{stream::FuturesUnordered, StreamExt};
+use futures::StreamExt;
 use minisign_verify::{PublicKey, Signature};
 use reqwest::{header, Client, Response, StatusCode};
 use std::time::Duration;
@@ -47,8 +47,20 @@ fn official_sources(url: &Url, version: &str) -> Option<Vec<Url>> {
     }
     for suffix in ["aarch64.app.tar.gz", "x64.app.tar.gz", "x64-setup.exe"] {
         let name = format!("YuanHeng.Desktop_{version}_{suffix}");
+        let direct = Url::parse(&format!(
+            "https://meta-api.com/desktop/update/releases/{version}/{name}?origin=1"
+        ))
+        .ok()?;
+        let direct_bare = Url::parse(&format!(
+            "https://meta-api.com/desktop/update/releases/{version}/{name}"
+        ))
+        .ok()?;
         let mirror = Url::parse(&format!(
             "https://meta-api.vip/desktop/update/releases/{version}/{name}"
+        ))
+        .ok()?;
+        let mirror_direct = Url::parse(&format!(
+            "https://meta-api.vip/desktop/update/releases/{version}/{name}?origin=1"
         ))
         .ok()?;
         let github = Url::parse(&format!(
@@ -64,15 +76,15 @@ fn official_sources(url: &Url, version: &str) -> Option<Vec<Url>> {
             "https://download.meta-api.vip/desktop/update/releases/{version}/{name}"
         ))
         .ok()?;
-        let mut direct = mirror.clone();
-        direct.set_query(Some("origin=1"));
-        if *url == mirror
-            || *url == direct
+        if *url == direct
+            || *url == direct_bare
+            || *url == mirror
+            || *url == mirror_direct
             || *url == github
             || *url == legacy_github
             || *url == cdn
         {
-            return Some(vec![direct, cdn, github]);
+            return Some(vec![direct, mirror_direct, cdn, github]);
         }
     }
     None
@@ -328,38 +340,29 @@ async fn download_from_sources(
     timeout(policy.overall_timeout, async {
         let mut partial = Partial::default();
         let mut selected = 0;
-        // Only sample a small prefix. Dropping the remaining futures closes the
-        // losing streams, rather than downloading multiple complete installers.
-        let mut probes = FuturesUnordered::new();
+        // Probe in source priority order. The primary .com route gets the first
+        // chance, while a failed or probe-timeout route falls through cleanly.
         for (index, url) in sources.iter().enumerate() {
-            probes.push(async move {
-                let mut prefix = Partial::default();
-                timeout(
-                    policy.probe_timeout,
-                    transfer(
-                        client,
-                        url,
-                        &mut prefix,
-                        policy,
-                        Some(policy.sample),
-                        false,
-                        &mut |_, _| {},
-                    ),
-                )
-                .await
-                .ok()?
-                .ok()?;
-                Some((index, prefix))
-            });
-        }
-        while let Some(result) = probes.next().await {
-            if let Some((index, prefix)) = result {
+            let mut prefix = Partial::default();
+            let probe = timeout(
+                policy.probe_timeout,
+                transfer(
+                    client,
+                    url,
+                    &mut prefix,
+                    policy,
+                    Some(policy.sample),
+                    false,
+                    &mut |_, _| {},
+                ),
+            )
+            .await;
+            if probe.is_ok_and(|result| result.is_ok()) {
                 selected = index;
                 partial = prefix;
                 break;
             }
         }
-        drop(probes);
         let mut last_error = "下载更新失败，请重试".to_string();
         for attempt in 0..sources.len() * 2 {
             let index = (selected + attempt) % sources.len();

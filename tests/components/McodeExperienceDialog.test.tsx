@@ -126,14 +126,17 @@ describe("Mcode experience", () => {
           id: "macos-arm64",
           filename,
           size: 2 ** 20,
+          sha256: "a".repeat(64),
           url,
           backupUrl,
+          directUrl: `https://meta-api.com/mcode/releases/0.1.0/${filename}`,
           ...overrides,
         },
       ],
     };
-    vi.mocked(settingsApi.getMcodeDownloadCatalog).mockResolvedValue(catalog);
-    return catalog;
+    const response = { source: "download.meta-api.vip", catalog };
+    vi.mocked(settingsApi.getMcodeDownloadCatalog).mockResolvedValue(response);
+    return response;
   }
 
   it("keeps fallback links while loading and ignores a previous opening's result", async () => {
@@ -166,6 +169,33 @@ describe("Mcode experience", () => {
     ).toBeNull();
   });
 
+  it("uses the official primary line only when the .com catalog source succeeded", async () => {
+    const response = mockCatalog({
+      directUrl: `https://meta-api.com/mcode/releases/0.1.0/${filename}`,
+    });
+    vi.mocked(settingsApi.getMcodeDownloadCatalog).mockResolvedValue({
+      ...response,
+      source: "meta-api.com",
+    });
+    const external = vi
+      .spyOn(settingsApi, "openExternal")
+      .mockResolvedValue(undefined);
+    render(<Harness />);
+    await userEvent.click(screen.getByRole("button", { name: zh.mcode.entry }));
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: /官方高速下载.*0.1.0.*1.0 MiB/,
+      }),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: zh.mcode.allPlatforms }),
+    );
+    expect(external.mock.calls).toEqual([
+      [`https://meta-api.com/mcode/releases/0.1.0/${filename}`],
+      ["https://meta-api.com/mcode"],
+    ]);
+  });
+
   it("opens the matched installer, mirror and all-platform page", async () => {
     mockCatalog();
     const external = vi
@@ -175,7 +205,9 @@ describe("Mcode experience", () => {
     await userEvent.click(screen.getByRole("button", { name: zh.mcode.entry }));
     expect(settingsApi.getMcodeDownloadCatalog).toHaveBeenCalledWith();
     await userEvent.click(
-      await screen.findByRole("button", { name: /R2.*0.1.0.*1.0 MiB/ }),
+      await screen.findByRole("button", {
+        name: /R2.*0.1.0.*1.0 MiB/,
+      }),
     );
     await userEvent.click(
       screen.getByRole("button", { name: zh.mcode.backup }),

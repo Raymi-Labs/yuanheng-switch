@@ -130,27 +130,47 @@ async fn run(sources: &[&Server], policy: Policy, expected: &[u8]) -> Result<Vec
 
 #[test]
 fn only_exact_project_assets_have_an_alternative() {
-    let known = "https://meta-api.vip/desktop/update/releases/0.1.76/YuanHeng.Desktop_0.1.76_aarch64.app.tar.gz";
+    let known = "https://meta-api.com/desktop/update/releases/0.1.76/YuanHeng.Desktop_0.1.76_aarch64.app.tar.gz";
     let sources = official_sources(&Url::parse(known).unwrap(), "0.1.76").unwrap();
-    assert_eq!(sources.len(), 3);
+    assert_eq!(sources.len(), 4);
     assert_eq!(sources[0].as_str(), format!("{known}?origin=1"));
-    assert_eq!(sources[1].host_str(), Some("download.meta-api.vip"));
-    assert_eq!(sources[2].host_str(), Some("github.com"));
-    assert!(sources[2]
+    assert_eq!(sources[0].host_str(), Some("meta-api.com"));
+    assert_eq!(sources[1].host_str(), Some("meta-api.vip"));
+    assert_eq!(sources[1].query(), Some("origin=1"));
+    assert_eq!(sources[2].host_str(), Some("download.meta-api.vip"));
+    assert_eq!(sources[3].host_str(), Some("github.com"));
+    assert!(sources[3]
         .path()
         .starts_with("/Raymi-Labs/yuanheng-switch/"));
     for suffix in ["x64.app.tar.gz", "x64-setup.exe"] {
         let raw = known.replace("aarch64.app.tar.gz", suffix);
         let candidates = official_sources(&Url::parse(&raw).unwrap(), "0.1.76").unwrap();
-        assert_eq!(candidates.len(), 3);
+        assert_eq!(candidates.len(), 4);
         assert_eq!(candidates[0].query(), Some("origin=1"));
         assert!(candidates.iter().all(|url| url.path().ends_with(suffix)));
+    }
+    let vip = known.replace("meta-api.com", "meta-api.vip");
+    let r2 = known.replace(
+        "https://meta-api.com/desktop/update/releases",
+        "https://download.meta-api.vip/desktop/update/releases",
+    );
+    for raw in [
+        known.to_string(),
+        format!("{known}?origin=1"),
+        vip.clone(),
+        format!("{vip}?origin=1"),
+        r2,
+    ] {
+        assert_eq!(
+            official_sources(&Url::parse(&raw).unwrap(), "0.1.76").unwrap(),
+            sources
+        );
     }
     for source in &sources {
         assert_eq!(official_sources(source, "0.1.76").unwrap(), sources);
     }
     for suffix in ["aarch64.app.tar.gz", "x64.app.tar.gz", "x64-setup.exe"] {
-        let current = sources[2].as_str().replace("aarch64.app.tar.gz", suffix);
+        let current = sources[3].as_str().replace("aarch64.app.tar.gz", suffix);
         let legacy = current.replace("Raymi-Labs", "nanashiwang");
         assert_eq!(
             official_sources(&Url::parse(&legacy).unwrap(), "0.1.76"),
@@ -171,11 +191,14 @@ fn only_exact_project_assets_have_an_alternative() {
         format!("{known}?origin=1&origin=1"),
         format!("{known}?origin=0"),
         known.replace("https:", "http:"),
-        known.replace("meta-api.vip", "meta-api.vip.evil.test"),
-        known.replace("meta-api.vip", "user@meta-api.vip"),
+        known.replace("meta-api.com", "meta-api.com.evil.test"),
+        known.replace("meta-api.com", "user@meta-api.com"),
+        known.replace("meta-api.com", "meta-api.vip.evil.test"),
+        known.replace("meta-api.com", "user@meta-api.vip"),
         known.replace("aarch64", "other"),
-        known.replace("meta-api.vip", "meta-api.vip:444"),
-        known.replace("meta-api.vip", "download.meta-api.vip.evil.test"),
+        known.replace("meta-api.com", "meta-api.com:444"),
+        known.replace("meta-api.com", "meta-api.vip:444"),
+        known.replace("meta-api.com", "download.meta-api.vip.evil.test"),
         format!("{}?token=private", sources[0]),
         format!("{}#fragment", sources[0]),
     ] {
@@ -212,7 +235,21 @@ fn uses_the_tauri_signature_format_and_rejects_tampering() {
 }
 
 #[tokio::test]
-async fn races_prefixes_and_cancels_the_slow_probe() {
+async fn healthy_primary_is_used_without_contacting_backups() {
+    let primary = server(|request, _| reply(request, b"abcdefgh")).await;
+    let backup = server(|request, _| reply(request, b"abcdefgh")).await;
+    assert_eq!(
+        run(&[&primary, &backup], policy(), b"abcdefgh")
+            .await
+            .unwrap(),
+        b"abcdefgh"
+    );
+    assert!(primary.requests.lock().unwrap()[1].contains("bytes=4-"));
+    assert!(backup.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn probes_sources_in_priority_order_until_a_sample_succeeds() {
     let slow = server(|request, _| {
         let mut r = reply(request, b"abcdefgh");
         r.delay = Duration::from_secs(2);
@@ -267,7 +304,7 @@ async fn resumes_on_third_source_after_disconnect_and_unavailable_backup() {
             .unwrap(),
         b"abcdefgh"
     );
-    assert_eq!(unavailable.requests.lock().unwrap().len(), 2);
+    assert_eq!(unavailable.requests.lock().unwrap().len(), 1);
     assert!(backup
         .requests
         .lock()
@@ -425,7 +462,7 @@ async fn live_signed_release_download() {
     }
     let client = builder.build().unwrap();
     let manifest: serde_json::Value = client
-        .get("https://meta-api.vip/desktop/update/latest.json")
+        .get("https://meta-api.com/desktop/update/latest.json")
         .timeout(Duration::from_secs(15))
         .send()
         .await
@@ -446,14 +483,14 @@ async fn live_signed_release_download() {
     // Isolate each delivery path so racing cannot conceal a broken source.
     match std::env::var("YUANHENG_SMOKE_SOURCE").as_deref() {
         Ok("direct") => {
-            sources.retain(|url| url.host_str() == Some("meta-api.vip"));
+            sources.retain(|url| url.host_str() == Some("meta-api.com"));
             assert_eq!(
                 sources.len(),
                 1,
                 "Expected exactly one official direct source"
             );
             assert_eq!(sources[0].query(), Some("origin=1"));
-            println!("Live download constrained to the official direct source");
+            println!("Live download constrained to the official meta-api.com source");
         }
         Ok("r2") => {
             sources.retain(|url| url.host_str() == Some("download.meta-api.vip"));
@@ -461,10 +498,14 @@ async fn live_signed_release_download() {
             println!("Live download constrained to the official R2 source");
         }
         Ok("legacy-mirror") => {
-            let mirror = Url::parse(platform["url"].as_str().unwrap()).unwrap();
-            assert_eq!(mirror.host_str(), Some("meta-api.vip"));
+            let mut mirror = sources
+                .iter()
+                .find(|s| s.host_str() == Some("meta-api.vip"))
+                .unwrap()
+                .clone();
+            mirror.set_query(None);
             sources = vec![mirror];
-            println!("Live download constrained to the legacy mirror redirect");
+            println!("Live download constrained to the legacy meta-api.vip route");
         }
         Err(std::env::VarError::NotPresent) => {}
         _ => panic!("YUANHENG_SMOKE_SOURCE must be direct, r2 or legacy-mirror when set"),

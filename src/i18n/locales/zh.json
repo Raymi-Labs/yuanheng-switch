@@ -14,7 +14,8 @@
     "direct": "R2 高速下载",
     "backup": "GitHub 备用线路",
     "allPlatforms": "全部系统下载页",
-    "downloadError": "无法打开下载页面，请重试。"
+    "downloadError": "无法打开下载页面，请重试。",
+    "primary": "官方高速下载"
   },
   "app": {
     "title": "Meta API",

@@ -2,13 +2,21 @@
 
 ## 客户端
 
-meta-api.vip 直链（`origin=1`）、R2 与 GitHub 固定版本包各试下载最多 256 KiB，先完成的源用于本次更新；剩余探测随即取消。仅识别当前项目固定命名的三平台包，不根据任意主机名猜测备用地址，不向备用源传递额外认证头。代理继续采用现有用户设置、环境或系统代理。
+当前客户端下载器按固定优先级顺序试探：`https://meta-api.com/desktop/update/releases/{version}/{name}?origin=1`、`https://meta-api.vip/desktop/update/releases/{version}/{name}?origin=1`、R2、GitHub。每个探测最多读取 256 KiB，探测失败/超时再走下一源；进入下载后，既有断流续传与持续低速切源仍生效。仅识别当前项目固定命名的三平台包，并继续识别裸 `.com`/`.vip` URL、历史 GitHub 仓库及 R2 URL；不向备用源传递额外认证头。Tauri 更新清单端点也按 `.com`、`.vip`、GitHub 排序。代理继续采用现有用户设置、环境或系统代理。
 
 连接 10 秒、响应或连续无数据 15 秒受限；连续 8 秒低于 128 KiB/s 且尚有备用源时切换。每源最多两次下载尝试，第二轮允许持续慢速但仍有数据的线路，整个操作最多 30 分钟，包上限 256 MiB。这里的连接限制不含试下载，试下载各自最多 6 秒。
 
 切源/断流时在本次操作内通过 Range 续传，校验范围和总长度；服务器忽略 Range 返回 200 则从零重下。字节暂存在内存，不跨点击重试或程序重启持久化。完整包必须用原有 Tauri 公钥与该版本签名验证；签名失败丢弃字节再尝试另一源。Tauri 安装、退出清理和重启顺序保持不变，后端互斥防止重复安装。
 
 小块择源不保证后续每秒都最快，也不代表国内三网/海外所有地区测速。速度改善需在实际用户网络独立验收。
+
+## 2026-12-12 Meta API 更新主线与 Mcode 下载
+
+桌面更新清单首选 `meta-api.com/desktop/update/latest.json`，`meta-api.vip` 和 GitHub 保留备用。固定版本资产的候选为 `.com?origin=1`、`.vip?origin=1`、R2、Raymi-Labs GitHub；客户端按该顺序探测，连接失败或探测超时继续下一个源。下载中原有有界 Range 续传、慢速切换与 minisign 公钥/版本签名校验继续执行，签名成功前不交给 Tauri 安装器。
+
+Mcode 目录命令首先请求 `https://meta-api.com/mcode/downloads.json`，仅接受 HTTP 200、64 KiB 内 JSON 和完整的三平台白名单目录；禁止重定向，以避免未部署 Nginx 时把 SPA HTML 当成成功目录。失败后请求 R2 的 `downloads.json`。返回对象携带成功来源，前端只有在 `.com` 来源通过目录校验后才生成 `.com/mcode/releases/...` 主链接；R2 回退仍以 R2 为主并保留 GitHub 备用。目录兼容 Mcode v0.3.7 的精确 R2 `url` 字段，并新增白名单 `directUrl`。
+
+[Mcode Nginx 片段](../../deploy/nginx/mcode-download-location.conf)需分别合并到 `meta-api.com` 与 `meta-api.vip` 的 HTTPS server 后才会启用官网代理。其 `/mcode` 与目录请求禁止缓存，`/mcode/releases/` 使用关闭 buffering 的 Range 流式代理。此仓库修改不代表生产 Nginx 已更新；上线后需独立检查两个域名的目录来源、200、Range 206、包摘要和长时间传输。
 
 ## 源站缓存头
 
@@ -126,7 +134,7 @@ v0.1.77 的 [收尾恢复 run 38289621669](https://github.com/nanashiwang/yuanhe
 
 ## 2026-10-17 新入口参与下载择优
 
-v0.1.94 起，精确官方更新 URL 构造新入口 `?origin=1`、R2、GitHub 三个候选；上述 R2 正式接入章节中的双源决定由本节取代。原有小块竞速、低速/断流切换和签名协议继续使用，HTTP 不可用响应不丢弃其他来源的有效前缀，416/错误范围与签名失败仍重置。旧客户端和裸链接继续使用已上线的 R2 临时跳转，不改 Nginx。
+v0.1.94 当时精确官方更新 URL 构造新入口 `?origin=1`、R2、GitHub 三个候选。2026-12-12 的当前候选顺序升级为 `.com?origin=1`、`.vip?origin=1`、R2、GitHub，并按优先级顺序探测；下载阶段仍保留 HTTP 不可用时有效前缀续传，以及 416、错误范围和签名失败时重置的原规则。旧客户端仍通过服务器保留的原地址兼容。
 
 同日对 v0.1.93 的 23,416,225 字节 ARM DMG 测量：本机 Wi-Fi 路径新入口三次 3.195–3.459 秒；R2 成功样本 7.393–25.449 秒且另两次空回复。腾讯云硅谷观察点新入口 1.348–1.518 秒，R2 2.770–9.067 秒。成功下载均验证同一 SHA-256。系统代理路径两源都存在失败，因此客户端继续遵从用户代理，不能用该小样本承诺三网/高峰性能，也不把下载选路与模型 API 选路混为一谈。
 

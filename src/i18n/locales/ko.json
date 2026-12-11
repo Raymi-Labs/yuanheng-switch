@@ -14,7 +14,8 @@
     "direct": "R2 고속 다운로드",
     "backup": "GitHub 미러",
     "allPlatforms": "모든 운영체제 다운로드",
-    "downloadError": "다운로드 페이지를 열 수 없습니다. 다시 시도해 주세요."
+    "downloadError": "다운로드 페이지를 열 수 없습니다. 다시 시도해 주세요.",
+    "primary": "공식 고속 다운로드"
   },
   "app": {
     "title": "Meta API",

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Verify Mcode build receipts, publish the GitHub backup, then deliver public R2 downloads."""
 import argparse
+import base64
+from datetime import datetime
 import hashlib
 import importlib.util
 import json
@@ -20,14 +22,41 @@ PUBLIC = "https://download.meta-api.vip"
 BACKUP = f"https://github.com/{core.REPOSITORY}/releases/download"
 NO_CACHE = "no-cache, no-store, must-revalidate"
 TARGETS = {"macos-arm64": "arm64.dmg", "macos-x64": "x64.dmg", "windows-x64": "x64.exe"}
+BLOCKMAP_MAX_BYTES = 16 * 1024 * 1024
 
 
 def filename(version, target):
     return f"Mcode-{version}-{TARGETS[target]}"
 
 
+def target_asset_names(version, target):
+    installer = filename(version, target)
+    stem = installer.rsplit(".", 1)[0]
+    names = [installer, installer + ".sha256"]
+    if target.startswith("macos-"):
+        names.extend([stem + ".zip", stem + ".zip.blockmap"])
+    else:
+        names.append(installer + ".blockmap")
+    return names
+
+
+def release_asset_names(version):
+    return {name for target in TARGETS for name in target_asset_names(version, target)}
+
+
+def asset_size_limit(name):
+    if name.endswith(".sha256"):
+        return 255
+    if name.endswith(".blockmap"):
+        return BLOCKMAP_MAX_BYTES
+    return MCODE_MAX_BYTES
+
+
 def file_info(path):
-    require(path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= MCODE_MAX_BYTES,
+    require(path.is_file() and not path.is_symlink(), "Missing or unsafe file: " + path.name)
+    size = path.stat().st_size
+    limit = asset_size_limit(path.name)
+    require(0 < size <= limit and (not path.name.endswith(".sha256") or size < 256),
             "Missing or oversized file: " + path.name)
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -36,9 +65,17 @@ def file_info(path):
     return dict(name=path.name, size=path.stat().st_size, digest="sha256:" + digest.hexdigest())
 
 
-def receipt(version, target, commit, asset):
-    return dict(package_id=target, version=version, mcode_commit=commit, filename=asset["name"],
-                size=asset["size"], sha256=asset["digest"][7:])
+def receipt(version, target, commit, primary_asset, files):
+    return dict(
+        package_id=target,
+        version=version,
+        mcode_commit=commit,
+        filename=primary_asset["name"],
+        size=primary_asset["size"],
+        sha256=primary_asset["digest"][7:],
+        files={name: {"size": asset["size"], "sha256": asset["digest"][7:]}
+               for name, asset in sorted(files.items())},
+    )
 
 
 def checksum(asset):
@@ -50,14 +87,24 @@ def collect(directory, version, commit):
     files = {}
     for target in TARGETS:
         folder = directory / ("mcode-" + target)
-        path = folder / filename(version, target)
-        asset = file_info(path)
-        require(json.loads((folder / "receipt.json").read_text()) == receipt(version, target, commit, asset),
-                "Build receipt mismatch: " + target)
-        side = path.with_name(path.name + ".sha256")
-        require(side.stat().st_size < 256 and side.read_bytes() == checksum(asset), "Checksum mismatch")
-        files[path.name] = (path, asset)
-        files[side.name] = (side, file_info(side))
+        target_files = {}
+        for name in target_asset_names(version, target):
+            path = folder / name
+            asset = file_info(path)
+            target_files[name] = asset
+            files[name] = (path, asset)
+
+        primary = target_files[filename(version, target)]
+        side_path = folder / (primary["name"] + ".sha256")
+        require(side_path.read_bytes() == checksum(primary), "Checksum mismatch: " + side_path.name)
+        try:
+            recorded_receipt = json.loads((folder / "receipt.json").read_text())
+        except (OSError, json.JSONDecodeError):
+            require(False, "Invalid build receipt: " + target)
+        require(
+            recorded_receipt == receipt(version, target, commit, primary, target_files),
+            "Build receipt mismatch: " + target,
+        )
     return files
 
 
@@ -100,13 +147,13 @@ def publish(directory, version, commit):
 def validate_release(release, version, draft=False):
     require(release.get("tag_name") == "mcode-v" + version and release.get("draft") is draft
             and release.get("prerelease") is False, "Unexpected Mcode Release")
-    names = {filename(version, target) for target in TARGETS}
-    expected = names | {name + ".sha256" for name in names}
+    expected = release_asset_names(version)
     assets = release.get("assets", [])
     require(len(assets) == len(expected) and {a["name"] for a in assets} == expected, "Unexpected release assets")
     for a in assets:
-        limit = MCODE_MAX_BYTES if a["name"] in names else 255
-        require(type(a.get("size")) is int and 0 < a["size"] <= limit and
+        limit = asset_size_limit(a["name"])
+        require(type(a.get("size")) is int and 0 < a["size"] <= limit
+                and (not a["name"].endswith(".sha256") or a["size"] < 256) and
                 re.fullmatch("sha256:[0-9a-f]{64}", a.get("digest") or ""), "Invalid release asset")
     return {a["name"]: a for a in assets}
 
@@ -117,7 +164,10 @@ def catalog(version, date, assets):
         name = filename(version, target)
         os_name, arch = target.split("-")
         packages.append(dict(id=target, os=os_name, arch=arch, filename=name, size=assets[name]["size"],
-                             sha256=assets[name]["digest"][7:], url=f"{PUBLIC}/mcode/releases/{version}/{name}",
+                             sha256=assets[name]["digest"][7:],
+                             # v0.3.7 validates this exact legacy field against R2.
+                             url=f"{PUBLIC}/mcode/releases/{version}/{name}",
+                             directUrl=f"https://meta-api.com/mcode/releases/{version}/{name}",
                              backupUrl=f"{BACKUP}/mcode-v{version}/{name}"))
     return dict(version=version, pubDate=date, packages=packages)
 
@@ -127,10 +177,10 @@ def landing(data):
     labels = {"macos-arm64": "Mac · Apple Silicon", "macos-x64": "Mac · Intel", "windows-x64": "Windows · x64"}
     for p in data["packages"]:
         rows.append(f'''<section id="{p['id']}"><h2>{labels[p['id']]}</h2><span>{p['size']/2**20:.1f} MiB</span>
-<p><a href="{p['url']}">R2 高速主线路</a> · <a href="{p['backupUrl']}">GitHub 备用线路</a></p>
+<p><a href="./releases/{data['version']}/{p['filename']}">官方高速主线路</a> · <a href="{p['url']}">R2 备用线路</a> · <a href="{p['backupUrl']}">GitHub 备用线路</a></p>
 <small>SHA-256</small><code>{p['sha256']}</code></section>''')
     html = """<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Mcode 下载</title><style>
+<title>Mcode 下载</title><base href="/mcode/"><style>
 body{font:1rem/1.6 system-ui,sans-serif;margin:3rem auto;max-width:48rem;padding:0 1rem;color:#182c38;background:#f7faf9}
 section{background:white;border:1px solid #bccdc8;padding:1rem 1.3rem;border-radius:.6rem;margin:1rem 0}
 h2{display:inline;margin-right:1rem}a{color:#005e53}code{display:block;overflow-wrap:anywhere}
@@ -159,6 +209,106 @@ ROWS</main><script>
     return html.replace("VERSION", data["version"]).replace("ROWS", "\n".join(rows)).encode()
 
 
+def sha512_file(path):
+    digest = hashlib.sha512()
+    size = 0
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+            size += len(chunk)
+    return base64.b64encode(digest.digest()).decode("ascii"), size
+
+
+def validate_published_at(value):
+    require(
+        isinstance(value, str)
+        and re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})",
+            value,
+        ) is not None,
+        "Invalid GitHub published_at timestamp",
+    )
+    try:
+        datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        require(False, "Invalid GitHub published_at timestamp")
+    return value
+
+
+def update_manifests(directory, version, published_at):
+    published_at = validate_published_at(published_at)
+    arm_name = f"Mcode-{version}-arm64.zip"
+    intel_name = f"Mcode-{version}-x64.zip"
+    windows_name = f"Mcode-{version}-x64.exe"
+    arm_sha512, arm_size = sha512_file(directory / arm_name)
+    intel_sha512, intel_size = sha512_file(directory / intel_name)
+    windows_sha512, windows_size = sha512_file(directory / windows_name)
+
+    mac_manifest = (
+        f"version: {version}\n"
+        "files:\n"
+        f"  - url: ../releases/{version}/{arm_name}\n"
+        f"    sha512: {arm_sha512}\n"
+        f"    size: {arm_size}\n"
+        f"  - url: ../releases/{version}/{intel_name}\n"
+        f"    sha512: {intel_sha512}\n"
+        f"    size: {intel_size}\n"
+        f"path: ../releases/{version}/{arm_name}\n"
+        f"sha512: {arm_sha512}\n"
+        f"releaseDate: '{published_at}'\n"
+    ).encode("utf-8")
+    windows_manifest = (
+        f"version: {version}\n"
+        "files:\n"
+        f"  - url: ../releases/{version}/{windows_name}\n"
+        f"    sha512: {windows_sha512}\n"
+        f"    size: {windows_size}\n"
+        f"path: ../releases/{version}/{windows_name}\n"
+        f"sha512: {windows_sha512}\n"
+        f"releaseDate: '{published_at}'\n"
+    ).encode("utf-8")
+    return mac_manifest, windows_manifest
+
+
+def published_version(s3, bucket, key, kind):
+    try:
+        response = s3.get_object(Bucket=bucket, Key=key)
+    except Exception as exc:
+        if core.response_code(exc) in ("NoSuchKey", "404", "NotFound"):
+            return None
+        raise
+    body = response["Body"]
+    try:
+        content = body.read()
+    finally:
+        body.close()
+    if kind == "json":
+        try:
+            raw_version = json.loads(content)["version"]
+        except (json.JSONDecodeError, KeyError, TypeError):
+            require(False, "Invalid published version pointer: " + key)
+    else:
+        match = re.search(rb"^version:\s*([0-9]+\.[0-9]+\.[0-9]+)\s*$", content, re.MULTILINE)
+        require(match is not None, "Invalid published version pointer: " + key)
+        raw_version = match.group(1).decode("ascii")
+    version = core.version_number(raw_version)
+    require(version == raw_version, "Invalid published version pointer: " + key)
+    return version
+
+
+def stage(version, target, commit, output=Path("out")):
+    require(target in TARGETS, "Unsupported Mcode target")
+    require(re.fullmatch("[0-9a-f]{40}", commit), "Invalid Mcode commit")
+    primary_path = output / filename(version, target)
+    primary = file_info(primary_path)
+    side_path = output / (primary_path.name + ".sha256")
+    side_path.write_bytes(checksum(primary))
+    staged = {name: file_info(output / name) for name in target_asset_names(version, target)}
+    (output / "receipt.json").write_text(
+        json.dumps(receipt(version, target, commit, primary, staged), sort_keys=True)
+    )
+
+
 def public_verify(key, expected, target):
     result = core.run(["curl", "--http1.1", "--fail", "--silent", "--show-error", "--location",
                        "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "15",
@@ -174,33 +324,40 @@ def sync(s3, bucket, directory, release, version, verify=public_verify):
     for name, asset in assets.items():
         path = directory / name
         require(all(asset[k] == v for k, v in file_info(path).items()), "Release file mismatch: " + name)
-        if not name.endswith(".sha256"):
-            side = directory / (name + ".sha256")
-            require(side.stat().st_size < 256 and side.read_bytes() == checksum(asset), "Invalid checksum file")
+    for target_name in TARGETS:
+        primary_name = filename(version, target_name)
+        side = directory / (primary_name + ".sha256")
+        primary = assets[primary_name]
+        require(side.read_bytes() == checksum(primary), "Invalid checksum file: " + side.name)
+
+    mac_manifest, windows_manifest = update_manifests(directory, version, release.get("published_at"))
     target = directory / "public-verification.tmp"
     for name, asset in assets.items():
         key = f"mcode/releases/{version}/{name}"
         core.store_asset(s3, bucket, key, directory / name, asset, MCODE_MAX_BYTES)
         verify(key, asset, target)
     # The single delivery concurrency group serializes catalog writers across versions.
-    try:
-        body = s3.get_object(Bucket=bucket, Key="mcode/downloads.json")["Body"]
-        try:
-            previous = core.version_number(json.load(body)["version"])
-        finally:
-            body.close()
-    except Exception as exc:
-        if core.response_code(exc) not in ("NoSuchKey", "404", "NotFound"):
-            raise
-    else:
-        if tuple(map(int, previous.split("."))) > tuple(map(int, version.split("."))):
+    pointers = [
+        ("mcode/downloads.json", "json"),
+        ("mcode/update/latest-mac.yml", "yaml"),
+        ("mcode/update/latest.yml", "yaml"),
+    ]
+    for key, kind in pointers:
+        previous = published_version(s3, bucket, key, kind)
+        if previous is not None and tuple(map(int, previous.split("."))) > tuple(map(int, version.split("."))):
             print("A newer catalog is already published")
             return
     data = catalog(version, release["published_at"], assets)
     html = landing(data)
-    for key, content, mime in [("mcode", html, "text/html"), ("mcode/index.html", html, "text/html"),
-                               ("mcode/downloads.json", json.dumps(data).encode(), "application/json")]:
-        s3.put_object(Bucket=bucket, Key=key, Body=content, CacheControl=NO_CACHE, ContentType=mime + "; charset=utf-8")
+    mutable_pointers = [
+        ("mcode/update/latest-mac.yml", mac_manifest, "text/yaml; charset=utf-8"),
+        ("mcode/update/latest.yml", windows_manifest, "text/yaml; charset=utf-8"),
+        ("mcode", html, "text/html; charset=utf-8"),
+        ("mcode/index.html", html, "text/html; charset=utf-8"),
+        ("mcode/downloads.json", json.dumps(data).encode(), "application/json; charset=utf-8"),
+    ]
+    for key, content, mime in mutable_pointers:
+        s3.put_object(Bucket=bucket, Key=key, Body=content, CacheControl=NO_CACHE, ContentType=mime)
         verify(key, dict(size=len(content), digest="sha256:" + hashlib.sha256(content).hexdigest()), target)
 
 
@@ -214,10 +371,7 @@ def main():
     require(version == args.version, "Expected a bare release version")
     require(os.environ.get("GITHUB_REPOSITORY", core.REPOSITORY) == core.REPOSITORY, "Unexpected repository")
     if args.stage:
-        path = Path("out") / filename(version, args.stage)
-        info = file_info(path)
-        (path.parent / (path.name + ".sha256")).write_bytes(checksum(info))
-        (path.parent / "receipt.json").write_text(json.dumps(receipt(version, args.stage, os.environ["MCODE_COMMIT"], info)))
+        stage(version, args.stage, os.environ["MCODE_COMMIT"])
     elif args.publish:
         publish(args.publish, version, os.environ["MCODE_COMMIT"])
     else:

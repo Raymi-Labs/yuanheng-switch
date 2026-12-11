@@ -10,14 +10,14 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Read;
-#[cfg(unix)]
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, RwLock};
 
+#[cfg(target_os = "macos")]
+mod detached;
 mod info_probe;
 mod recovery;
 
@@ -136,6 +136,9 @@ struct CoreRuntimeRecord {
     port: u16,
     binary_id: String,
     updated_at: String,
+    #[cfg(target_os = "macos")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    detached_identity: Option<detached::Identity>,
 }
 
 pub struct CoreSupervisor {
@@ -221,8 +224,8 @@ impl CoreSupervisor {
         log::warn!("[Core] 状态探测失败，确认进程与端口均已退出后恢复：{probe_error}");
         let installed = install_versioned_core(&self.config_dir, source)?;
         activate_core_version(&self.config_dir, &installed.path)?;
-        self.install_and_start_service().await?;
-        self.wait_until_ready(&token, &config, Some(&installed.id))
+        let pid = self.install_and_start_service(&config).await?;
+        self.wait_until_ready(&token, &config, Some(&installed.id), pid)
             .await
     }
 
@@ -250,7 +253,8 @@ impl CoreSupervisor {
             }
         }
         #[cfg(target_os = "macos")]
-        let _ = previous;
+        let was_detached = read_runtime_record(&self.config_dir)
+            .is_ok_and(|r| r.pid == previous.pid && r.detached_identity.is_some());
 
         let upgrade = async {
             // Windows 进程已停止，但系统可能仍短暂持有映像句柄；只重试共享冲突。
@@ -269,10 +273,20 @@ impl CoreSupervisor {
                 }
             }
             #[cfg(target_os = "macos")]
-            self.request_shutdown(token, config).await?;
+            let pid = {
+                self.request_shutdown(token, config).await?;
+                if was_detached {
+                    detached::wait_for_exit(previous.pid).await?;
+                    recovery::require_stopped(&self.config_dir, config).await?;
+                    self.install_and_start_service(config).await?
+                } else {
+                    // A registered KeepAlive job starts the newly activated version.
+                    None
+                }
+            };
             #[cfg(not(target_os = "macos"))]
-            self.install_and_start_service().await?;
-            self.wait_until_ready(token, config, Some(&installed.id))
+            let pid = self.install_and_start_service(config).await?;
+            self.wait_until_ready(token, config, Some(&installed.id), pid)
                 .await
         }
         .await;
@@ -294,8 +308,8 @@ impl CoreSupervisor {
                         )
                     })?;
                 activate_core_version(&self.config_dir, &old.path)?;
-                self.install_and_start_service().await?;
-                self.wait_until_ready(token, config, Some(&old.id))
+                let pid = self.install_and_start_service(config).await?;
+                self.wait_until_ready(token, config, Some(&old.id), pid)
                     .await
                     .map_err(|rollback| format!("{error}；旧 Core 恢复失败：{rollback}"))?;
                 Err(format!("Core 升级失败，已恢复旧版本：{error}"))
@@ -536,13 +550,13 @@ impl CoreSupervisor {
             return Err("开发版不能重启正式版 YuanHeng Core".to_string());
         }
 
-        self.restart_service(true).await?;
         let token = read_admin_token(&self.config_dir)?;
         let config = db
             .get_proxy_config()
             .await
             .map_err(|error| format!("读取代理配置失败: {error}"))?;
-        self.wait_until_ready(&token, &config, None).await
+        let pid = self.restart_service(&config).await?;
+        self.wait_until_ready(&token, &config, None, pid).await
     }
 
     pub async fn stop(&self, db: &Database, force: bool) -> Result<(), String> {
@@ -553,7 +567,14 @@ impl CoreSupervisor {
                 }
             }
         }
-        stop_platform_service(&self.config_dir)
+        #[cfg(target_os = "macos")]
+        {
+            stop_platform_service(&self.config_dir).await
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            stop_platform_service(&self.config_dir)
+        }
     }
 
     async fn request_shutdown(&self, token: &str, config: &ProxyConfig) -> Result<(), String> {
@@ -618,11 +639,15 @@ impl CoreSupervisor {
         token: &str,
         config: &ProxyConfig,
         expected_binary_id: Option<&str>,
+        detached_pid: Option<u32>,
     ) -> Result<CoreInfo, String> {
         let deadline = tokio::time::Instant::now() + CORE_START_TIMEOUT;
         let mut last_error = String::new();
         while tokio::time::Instant::now() < deadline {
             match self.query_info(token, config).await {
+                Ok(info) if detached_pid.is_some_and(|pid| !self.detached_ready(&info, pid)) => {
+                    last_error = "独立 Core 的运行记录、PID 或监听端口尚未匹配".into();
+                }
                 Ok(info)
                     if expected_binary_id.is_none_or(|expected| info.binary_id == expected) =>
                 {
@@ -642,16 +667,42 @@ impl CoreSupervisor {
         Err(format!("等待 YuanHeng Core 启动超时: {last_error}"))
     }
 
-    async fn install_and_start_service(&self) -> Result<(), String> {
-        install_platform_service(&self.config_dir)?;
-        start_platform_service(&self.config_dir)
+    fn detached_ready(&self, info: &CoreInfo, pid: u32) -> bool {
+        info.pid == pid
+            && info.status.running
+            && info.status.port != 0
+            && Path::new(&info.config_dir) == self.config_dir
+            && read_runtime_record(&self.config_dir).is_ok_and(|r| {
+                r.pid == pid
+                    && r.port == info.status.port
+                    && r.address == info.status.address
+                    && r.binary_id == info.binary_id
+            })
     }
 
-    async fn restart_service(&self, keep_enabled: bool) -> Result<(), String> {
-        if keep_enabled {
-            install_platform_service(&self.config_dir)?;
+    async fn install_and_start_service(
+        &self,
+        _config: &ProxyConfig,
+    ) -> Result<Option<u32>, String> {
+        #[cfg(target_os = "macos")]
+        {
+            start_or_restart_macos(&self.config_dir, _config, false).await
         }
-        restart_platform_service(&self.config_dir)
+        #[cfg(not(target_os = "macos"))]
+        {
+            start_platform_service(&self.config_dir).map(|_| None)
+        }
+    }
+
+    async fn restart_service(&self, _config: &ProxyConfig) -> Result<Option<u32>, String> {
+        #[cfg(target_os = "macos")]
+        {
+            start_or_restart_macos(&self.config_dir, _config, true).await
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            restart_platform_service(&self.config_dir).map(|_| None)
+        }
     }
 }
 
@@ -1181,6 +1232,8 @@ fn write_runtime_record(
         port: info.port,
         binary_id: binary_id.to_string(),
         updated_at: chrono::Utc::now().to_rfc3339(),
+        #[cfg(target_os = "macos")]
+        detached_identity: detached::Identity::for_current_core()?,
     };
     let data = serde_json::to_vec_pretty(&record)
         .map_err(|error| format!("序列化 Core 状态失败: {error}"))?;
@@ -1201,32 +1254,20 @@ fn remove_runtime_record_if_owned(config_dir: &Path, pid: u32) {
 }
 
 fn write_private_file(path: &Path, data: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("创建目录 {} 失败: {error}", parent.display()))?;
-    }
-    let temporary = path.with_extension(format!("tmp.{}", std::process::id()));
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .mode(0o600)
-            .open(&temporary)
-            .map_err(|error| format!("写入 {} 失败: {error}", temporary.display()))?;
-        file.write_all(data)
-            .map_err(|error| format!("写入 {} 失败: {error}", temporary.display()))?;
-        file.sync_all()
-            .map_err(|error| format!("刷新 {} 失败: {error}", temporary.display()))?;
-    }
-    #[cfg(not(unix))]
-    {
-        fs::write(&temporary, data)
-            .map_err(|error| format!("写入 {} 失败: {error}", temporary.display()))?;
-    }
-    fs::rename(&temporary, path).map_err(|error| format!("提交 {} 失败: {error}", path.display()))
+    write_private_file_io(path, data)
+        .map_err(|error| format!("写入 {} 失败: {error}", path.display()))
+}
+
+fn write_private_file_io(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    fs::create_dir_all(parent)?;
+    // NamedTempFile creates an exclusive file with private permissions on Unix.
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(data)?;
+    file.as_file().sync_all()?;
+    file.persist(path).map_err(|e| e.error)?;
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -1299,58 +1340,99 @@ fn launchd_plist(config_dir: &Path) -> Result<String, String> {
 }
 
 #[cfg(target_os = "macos")]
-fn install_platform_service(config_dir: &Path) -> Result<(), String> {
-    recovery::validate_launchd_config(config_dir)?;
-    let plist_path = launchd_plist_path()?;
+const PLIST_PERMISSION_HINT: &str =
+    "~/Library/LaunchAgents 无写入权限，目录属主可能是 root，或目录已被只读锁定";
+
+#[cfg(target_os = "macos")]
+fn plist_write_denied(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn install_platform_service(config_dir: &Path, plist: &Path) -> Result<bool, String> {
     let content = launchd_plist(config_dir)?;
-    if fs::read_to_string(&plist_path).ok().as_deref() != Some(content.as_str()) {
-        write_private_file(&plist_path, content.as_bytes())?;
+    if fs::read_to_string(plist).ok().as_deref() == Some(&content) {
+        return Ok(true);
     }
-    Ok(())
+    match write_private_file_io(plist, content.as_bytes()) {
+        Ok(()) => Ok(true),
+        Err(e) if plist_write_denied(&e) => {
+            log::warn!("[Core] {PLIST_PERMISSION_HINT} ({e})");
+            Ok(false)
+        }
+        Err(e) => Err(format!("写入 Core LaunchAgent 配置失败: {e}")),
+    }
 }
 
 #[cfg(target_os = "macos")]
-fn start_platform_service(config_dir: &Path) -> Result<(), String> {
-    let domain = launchd_domain();
+async fn start_or_restart_macos(
+    dir: &Path,
+    config: &ProxyConfig,
+    restart: bool,
+) -> Result<Option<u32>, String> {
+    recovery::launchd_state(dir)?; // Reject a foreign registration before changing its plist.
     let plist = launchd_plist_path()?;
-    recovery::start_launchd(config_dir, &domain, &plist)
-}
-
-#[cfg(target_os = "macos")]
-fn restart_platform_service(config_dir: &Path) -> Result<(), String> {
-    let domain = launchd_domain();
-    let service = format!("{domain}/{}", launchd_label());
-    if command_success("launchctl", &["print", &service]) {
-        command_checked("launchctl", &["kickstart", "-k", &service])
+    let writable = install_platform_service(dir, &plist)?;
+    let start = async {
+        match recovery::launchd_state(dir)? {
+            recovery::LaunchdState::Registered { .. } => {
+                let service = format!("{}/{}", launchd_domain(), launchd_label());
+                if restart {
+                    command_checked("launchctl", &["kickstart", "-k", &service])?;
+                } else {
+                    command_checked("launchctl", &["kickstart", &service])?;
+                }
+                Ok(None)
+            }
+            recovery::LaunchdState::Absent => {
+                if restart {
+                    detached::stop(dir).await?;
+                }
+                // A plist error alone does not authorize replacing a live or unknown process.
+                recovery::require_stopped(dir, config).await?;
+                if writable {
+                    recovery::start_launchd(dir, &launchd_domain(), &plist)?;
+                    Ok(None)
+                } else {
+                    log::warn!("[Core] LaunchAgent 未注册，改用独立进程启动 YuanHeng Core");
+                    spawn_detached_core(dir).map(Some).map_err(|error| {
+                        format!("{PLIST_PERMISSION_HINT}。独立 Core 降级启动失败：{error}")
+                    })
+                }
+            }
+        }
+    }
+    .await;
+    if writable {
+        start
     } else {
-        start_platform_service(config_dir)
+        start.map_err(|e| format!("{PLIST_PERMISSION_HINT}。{e}"))
     }
 }
 
 #[cfg(target_os = "macos")]
-fn stop_platform_service(_config_dir: &Path) -> Result<(), String> {
-    let domain = launchd_domain();
-    let service = format!("{domain}/{}", launchd_label());
-    if !command_success("launchctl", &["print", &service]) {
-        return Ok(());
+async fn stop_platform_service(dir: &Path) -> Result<(), String> {
+    match recovery::launchd_state(dir)? {
+        recovery::LaunchdState::Registered { .. } => {
+            let service = format!("{}/{}", launchd_domain(), launchd_label());
+            command_checked("launchctl", &["bootout", &service])
+        }
+        recovery::LaunchdState::Absent => detached::stop(dir).await,
     }
-    command_checked("launchctl", &["bootout", &service])
-}
-
-#[cfg(not(target_os = "macos"))]
-fn install_platform_service(_config_dir: &Path) -> Result<(), String> {
-    Ok(())
 }
 
 #[cfg(not(target_os = "macos"))]
 fn start_platform_service(config_dir: &Path) -> Result<(), String> {
-    spawn_detached_core(config_dir)
+    spawn_detached_core(config_dir).map(|_| ())
 }
 
 #[cfg(not(target_os = "macos"))]
 fn restart_platform_service(config_dir: &Path) -> Result<(), String> {
     let _ = stop_platform_service(config_dir);
-    spawn_detached_core(config_dir)
+    spawn_detached_core(config_dir).map(|_| ())
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -1369,8 +1451,7 @@ fn stop_platform_service(config_dir: &Path) -> Result<(), String> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-fn spawn_detached_core(config_dir: &Path) -> Result<(), String> {
+fn spawn_detached_core(config_dir: &Path) -> Result<u32, String> {
     let mut command = Command::new(current_core_path(config_dir));
     command.arg("run").arg("--config-dir").arg(config_dir);
     #[cfg(windows)]
@@ -1380,18 +1461,48 @@ fn spawn_detached_core(config_dir: &Path) -> Result<(), String> {
         const DETACHED_PROCESS: u32 = 0x00000008;
         command.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
     }
-    command
-        .spawn()
-        .map(|_| ())
-        .map_err(|error| format!("启动 YuanHeng Core 失败: {error}"))
-}
-
-#[cfg(target_os = "macos")]
-fn command_success(program: &str, args: &[&str]) -> bool {
-    Command::new(program)
-        .args(args)
-        .output()
-        .is_ok_and(|output| output.status.success())
+    #[cfg(target_os = "macos")]
+    {
+        use std::{os::unix::process::CommandExt, process::Stdio};
+        let log_dir = core_root(config_dir).join("logs");
+        fs::create_dir_all(&log_dir).map_err(|e| format!("创建 Core 日志目录失败: {e}"))?;
+        use std::os::unix::fs::OpenOptionsExt;
+        let stdout = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(log_dir.join("core.stdout.log"))
+            .map_err(|e| format!("打开 Core 日志文件失败: {e}"))?;
+        let stderr = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(log_dir.join("core.stderr.log"))
+            .map_err(|e| format!("打开 Core 日志文件失败: {e}"))?;
+        command
+            .process_group(0)
+            .env(detached::MODE_ENV, "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(stdout))
+            .stderr(Stdio::from(stderr));
+        let mut child = tokio::process::Command::from(command)
+            .spawn()
+            .map_err(|e| format!("启动 YuanHeng Core 失败: {e}"))?;
+        let pid = child.id().ok_or("未取得独立 Core PID")?;
+        tokio::spawn(async move {
+            if let Err(e) = child.wait().await {
+                log::warn!("[Core] 回收独立 Core 失败: {e}");
+            }
+        });
+        Ok(pid)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        command
+            .spawn()
+            .map(|child| child.id())
+            .map_err(|e| format!("启动 YuanHeng Core 失败: {e}"))
+    }
 }
 
 fn command_checked(program: &str, args: &[&str]) -> Result<(), String> {
@@ -2214,5 +2325,20 @@ mod tests {
     #[test]
     fn launchd_values_are_xml_escaped() {
         assert_eq!(xml_escape("a&<b>\"'"), "a&amp;&lt;b&gt;&quot;&apos;");
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_plist_write_permission_errors_allow_detached_mode() {
+        use std::io::Error;
+        for errno in [libc::EPERM, libc::EACCES, libc::EROFS] {
+            assert!(super::plist_write_denied(&Error::from_raw_os_error(errno)));
+        }
+        for errno in [libc::ENOSPC, libc::ENOENT, libc::EIO] {
+            assert!(!super::plist_write_denied(&Error::from_raw_os_error(errno)));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let plist = dir.path().join("broken");
+        std::fs::create_dir(&plist).unwrap();
+        assert!(super::install_platform_service(dir.path(), &plist).is_err());
     }
 }

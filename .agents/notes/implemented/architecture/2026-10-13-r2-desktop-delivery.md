@@ -16,6 +16,8 @@ R2 实测的 23 MB 包在现有 Mac 代理/TUN 网络约 3–7 秒完成，原�
 
 新客户端识别精确 R2/原镜像/GitHub 官方路径，实际使用 R2 与 GitHub 择源，保留原签名和 Range 协议。旧下载路径在源站 Nginx 返回禁止缓存的临时跳转，文件内容走 R2；先回填仍受该跳转覆盖的历史版本。平台镜像探测使用显式 `origin=1` 读取本地源文件，不能因跟随 R2 跳转而错误跳过本地上传。清单、上传、API/SSE 和全站 ServerAddress 不迁移。
 
+Mcode 的 Generic 自动更新 feed 使用独立的版本资产和清单，详见 [Mcode 更新分发决定](2026-12-12-mcode-generic-updates.md)。
+
 ## Alternatives considered
 
 - 直接改全站 ServerAddress：实现短，但会改变回调、认证与 API 地址，范围不成立。
