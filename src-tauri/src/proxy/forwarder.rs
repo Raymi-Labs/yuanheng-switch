@@ -1390,6 +1390,17 @@ impl RequestForwarder {
         extensions: &Extensions,
         adapter: &dyn ProviderAdapter,
     ) -> Result<(ProxyResponse, Option<String>, Option<String>, bool, bool), ProxyError> {
+        // Validate each actual managed desktop attempt, including a fallback,
+        // before any upstream call. InvalidRequest releases its permit neutrally.
+        if matches!(self.provider_namespace, Some("chatgpt-desktop" | "codex"))
+            && matches!(
+                endpoint.split('?').next(),
+                Some("/responses" | "/responses/compact")
+            )
+        {
+            crate::model_reasoning::validate_desktop_effort(provider, body)
+                .map_err(|m| ProxyError::InvalidRequest(m.into()))?;
+        }
         if matches!(app_type, AppType::Codex) {
             crate::services::desktop_service_tiers::validate(
                 provider,
@@ -4024,6 +4035,69 @@ mod tests {
                 assert!(text.contains("hello"), "{format}");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn managed_reasoning_wire_rejects_stale_choices_without_upstream_attempts() {
+        use axum::{routing::post, Json, Router};
+        let captured = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let observed = captured.clone();
+        let app = Router::new().route(
+            "/v1/responses",
+            post(move |Json(body): Json<Value>| {
+                let seen = observed.clone();
+                async move {
+                    seen.lock().unwrap().push(body);
+                    Json(json!({"id":"fixture","output":[]}))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut provider = test_provider_with_type(None);
+        provider.id = crate::commands::MANAGED_PROVIDER_ID.into();
+        provider.category = Some("managed".into());
+        provider.settings_config = json!({"base_url":origin,"auth":{"OPENAI_API_KEY":"fixture"},"modelCatalog":{"models":[{"model":"future-fixture","reasoningProfileSource":"yuanheng-managed-v2-platform","supportedReasoningLevels":["low","xhigh","max"]}]}});
+        for ns in ["chatgpt-desktop", "codex"] {
+            let f = test_forwarder(Duration::from_secs(2), Duration::from_secs(2))
+                .with_provider_namespace(Some(ns));
+            for choice in [Some("none"), Some("ultra"), None, Some("xhigh")] {
+                let mut body = json!({"model":"future-fixture","input":"test","stream":false});
+                if let Some(level) = choice {
+                    body["reasoning"] = json!({"effort":level});
+                }
+                let n = captured.lock().unwrap().len();
+                let result = f
+                    .forward_with_retry(
+                        &AppType::Codex,
+                        http::Method::POST,
+                        "/responses",
+                        body,
+                        HeaderMap::new(),
+                        Extensions::new(),
+                        vec![provider.clone()],
+                    )
+                    .await;
+                if matches!(choice, Some("none" | "ultra")) {
+                    assert!(matches!(
+                        result.err().map(|e| e.error),
+                        Some(ProxyError::InvalidRequest(_))
+                    ));
+                    assert_eq!(captured.lock().unwrap().len(), n);
+                } else {
+                    assert!(result.is_ok(), "{:?}", result.err().map(|e| e.error));
+                    let seen = captured.lock().unwrap();
+                    assert_eq!(seen.len(), n + 1);
+                    assert_eq!(
+                        seen[n].pointer("/reasoning/effort").and_then(Value::as_str),
+                        choice
+                    );
+                }
+            }
+        }
+        server.abort();
+        let _ = server.await;
     }
 
     #[tokio::test]

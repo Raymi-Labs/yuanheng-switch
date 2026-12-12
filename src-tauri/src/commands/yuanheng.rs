@@ -20,6 +20,8 @@ mod platform_usage;
 pub use platform_usage::*;
 mod model_catalog;
 mod reasoning;
+mod reasoning_refresh;
+pub(crate) use reasoning_refresh::refresh as refresh_managed_reasoning_evidence;
 pub(crate) mod service_tiers;
 pub use media_studio::*;
 pub use service_tiers::*;
@@ -1554,6 +1556,7 @@ async fn finish_authenticated_session(
     user_id: &str,
     preserve_credential: bool,
 ) -> Result<YuanhengConnectionStatus, String> {
+    let _account = reasoning_refresh::account_guard().lock().await;
     let status = sync_connection(state, client, session_cookie, user_id).await?;
     // Login establishes a session, not permission to choose a paid routing group.
     // Fresh login must not read an old macOS Keychain item before replacing it.
@@ -6574,6 +6577,7 @@ pub async fn rotate_yuanheng_device_token(
         return Err("账号已切换，请重新选择分组".into());
     }
     let client = yuanheng_client()?;
+    let _account = reasoning_refresh::account_guard().lock().await;
     let status = sync_connection(&state, &client, &session_cookie, &user_id).await?;
     let (verified, models) = device_credentials::repair_at(
         &state,
@@ -6865,6 +6869,88 @@ mod tests {
         path
     }
 
+    #[tokio::test]
+    #[serial]
+    async fn reasoning_refresh_expands_future_model_and_preserves_last_good_offline() {
+        use axum::{routing::get, Json, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (_home, state) = isolated_state();
+        let path = install_stale_reasoning_fixture(&state, CodexSurface::Desktop);
+        let id = "future-fixture";
+        let cookie = "session=fixture";
+        let status = normalize_cached_status(YuanhengConnectionStatus {
+            connected: true,
+            models: vec![id.into()],
+            model_groups: HashMap::from([(id.into(), vec!["default".into()])]),
+            user_id: Some("synthetic-owner".into()),
+            ..Default::default()
+        });
+        persist_connection(
+            &state,
+            cookie,
+            "synthetic-owner",
+            "synthetic-key",
+            1,
+            &status,
+        )
+        .unwrap();
+        let count = Arc::new(AtomicUsize::new(0));
+        let n = count.clone();
+        let app = Router::new().route("/api/user/models", get(move |headers: axum::http::HeaderMap, uri: axum::http::Uri| {
+            let n = n.clone();
+            async move {
+                assert_eq!(headers["cookie"], "session=fixture");
+                if uri.query()==Some("group=default") {return (axum::http::StatusCode::OK, Json(json!({"success":true,"data":[id]})));}
+                assert_eq!(uri.query(), Some("include=reasoning_profiles"));
+                let attempt = n.fetch_add(1, Ordering::SeqCst);
+                if attempt==3 { return (axum::http::StatusCode::SERVICE_UNAVAILABLE,Json(json!({"success":false}))); }
+                let mut levels = vec!["low", "medium", "high", "xhigh", "max"];
+                if attempt > 0 { levels.push("ultra"); }
+                (axum::http::StatusCode::OK, Json(json!({"success":true,"data":[id],"reasoningCatalogVersion":2,"reasoningProfiles":{(id):{"supportedLevels":levels,"defaultLevel":"low"}}})))
+            }
+        })).route("/api/user/self/groups",get(||async{Json(json!({"success":true,"data":{"default":{"desc":"fixture"}}}))}));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mut last = String::new();
+        for expected in [5, 6, 6] {
+            reasoning_refresh::refresh_at(&state, &client, &origin)
+                .await
+                .unwrap();
+            let cfg = std::fs::read_to_string(&path).unwrap();
+            let cat = crate::codex_config::resolve_cc_switch_catalog_path(
+                &cfg,
+                &crate::codex_config::get_codex_model_catalog_path(),
+            )
+            .unwrap();
+            let v: Value = crate::config::read_json_file(&cat).unwrap();
+            let row = v["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["slug"] == id)
+                .unwrap();
+            assert_eq!(
+                row["supported_reasoning_levels"].as_array().unwrap().len(),
+                expected
+            );
+            assert_eq!(row["default_reasoning_level"], "low");
+            if count.load(Ordering::SeqCst) == 3 {
+                assert_eq!(cfg, last)
+            }
+            last = cfg;
+        }
+        assert!(reasoning_refresh::refresh_at(&state, &client, &origin)
+            .await
+            .is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), last);
+        assert_eq!(count.load(Ordering::SeqCst), 4);
+        drop(client);
+        server.abort();
+        let _ = server.await;
+    }
+
     #[test]
     #[serial]
     fn platform_reasoning_updates_native_catalog_and_workbench_for_new_exact_model() {
@@ -7106,8 +7192,13 @@ mod tests {
             "model_reasoning_effort = \"future-level\"",
         );
         crate::config::write_text_file(&path, &before).unwrap();
-        assert!(sync_managed_reasoning_catalogs_at(&state, "synthetic-owner").is_err());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        assert!(sync_managed_reasoning_catalogs_at(&state, "synthetic-owner").unwrap());
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert_ne!(before, after);
+        assert_eq!(
+            after.parse::<toml::Value>().unwrap()["model_reasoning_effort"].as_str(),
+            Some("future-level")
+        );
     }
 
     #[cfg(unix)]

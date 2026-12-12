@@ -156,6 +156,31 @@ pub(crate) fn managed_wire_levels<'a>(
     row["supportedReasoningLevels"].as_array()
 }
 
+/// Only declarations for the selected managed provider are evidence. Never
+/// turn an explicit (or ambiguous) `none` into billable reasoning.
+pub(crate) fn validate_desktop_effort(
+    provider: &crate::provider::Provider,
+    body: &Value,
+) -> Result<(), &'static str> {
+    let Some(effort) = body.pointer("/reasoning/effort").and_then(Value::as_str) else {
+        return Ok(());
+    };
+    let Some(model) = body["model"].as_str() else {
+        return Ok(());
+    };
+    let Some(levels) = managed_wire_levels(provider, model) else {
+        return Ok(());
+    };
+    if levels.iter().any(|l| l.as_str() == Some(effort)) {
+        return Ok(());
+    }
+    Err(if effort == "none" {
+        "当前线路不支持此模型的 none 档位。请重新选择推理档位；未向上游发送请求。"
+    } else {
+        "当前线路不支持所选推理档位。请刷新模型目录并重新选择；未向上游发送请求。"
+    })
+}
+
 pub fn apply_managed_reasoning_profile(entry: &mut Value) {
     // Catalog readback has no fresh account snapshot; preserve the last platform declaration.
     if entry["reasoningProfileSource"].as_str() == Some(PLATFORM_SOURCE) {
@@ -389,5 +414,38 @@ mod tests {
     #[test]
     fn unknown_models_do_not_claim_adjustable_reasoning() {
         assert!(fallback_reasoning_profile("ocr-specialist").is_none());
+    }
+}
+
+#[cfg(test)]
+mod desktop_preflight_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn declared_limits_expand_without_rewriting_explicit_intent() {
+        let id = "future-fixture";
+        let mut p = crate::provider::Provider::with_id(
+            crate::commands::MANAGED_PROVIDER_ID.into(),
+            "fixture".into(),
+            json!({"modelCatalog":{"models":[{"model":id,"reasoningProfileSource":PLATFORM_SOURCE,"supportedReasoningLevels":["low","medium","high","xhigh","max"]}]}}),
+            None,
+        );
+        p.category = Some("managed".into());
+        let req = |id: &str, v: &str| json!({"model":id,"reasoning":{"effort":v}});
+        for level in ["high", "xhigh"] {
+            assert!(validate_desktop_effort(&p, &req(id, level)).is_ok());
+        }
+        for level in ["none", "ultra"] {
+            assert!(validate_desktop_effort(&p, &req(id, level)).is_err());
+        }
+        assert!(validate_desktop_effort(&p, &json!({"model":id})).is_ok());
+        assert!(validate_desktop_effort(&p, &req("unknown", "none")).is_ok());
+        p.settings_config["modelCatalog"]["models"][0]["supportedReasoningLevels"] =
+            json!(["low", "ultra", "none"]);
+        for level in ["none", "ultra"] {
+            assert!(validate_desktop_effort(&p, &req(id, level)).is_ok());
+        }
+        p.category = Some("custom".into());
+        assert!(validate_desktop_effort(&p, &req(id, "max")).is_ok());
     }
 }
