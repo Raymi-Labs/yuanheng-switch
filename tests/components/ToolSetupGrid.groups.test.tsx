@@ -535,7 +535,10 @@ describe("tool group restoration", () => {
         );
       } else {
         await waitFor(() =>
-          expect(mocks.error).toHaveBeenCalledWith("network failure"),
+          expect(mocks.error).toHaveBeenCalledWith("network failure", {
+            feedbackTool: "codex",
+            feedbackSource: "configure",
+          }),
         );
         expect(mocks.configure).not.toHaveBeenCalled();
         expect(screen.getByLabelText("Codex 分组与模型")).toHaveTextContent(

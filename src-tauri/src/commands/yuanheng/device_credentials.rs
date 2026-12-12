@@ -13,6 +13,9 @@ fn replacement_key(user: &str) -> String {
 }
 
 fn routing_groups(groups: &[YuanhengGroupOption], preferred: &str) -> Result<Vec<String>, String> {
+    if groups.iter().any(|g| check_wire_group(&g.id).is_err()) {
+        return Err("[GROUP_INVALID] 授权分组含无效标识，未创建令牌，请联系管理员核对".into());
+    }
     let mut result: Vec<_> = groups
         .iter()
         .filter(|g| g.id != "auto")
@@ -181,6 +184,7 @@ async fn obtain_at(
     explicit_recovery: bool,
 ) -> Result<ResolvedToken, String> {
     let (cookie, user) = session;
+    check_wire_group(group)?;
     static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     let _guard = LOCK
         .get_or_init(|| tokio::sync::Mutex::new(()))

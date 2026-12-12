@@ -516,25 +516,43 @@ pub(super) fn configure_reasoning(
         .db
         .set_setting(RECORD, &encoded)
         .map_err(|e| e.to_string())?;
-    for (index, path) in paths.iter().enumerate() {
-        if let Err(error) = write(path, &after[index]) {
-            let mut rollback_failed = false;
-            for j in 0..index {
-                rollback_failed |= write(&paths[j], &before[j]).is_err();
+    // Keep the rollback snapshot in memory. Never persist a second copy of credentials.
+    // If an external writer wins a race, leave its file alone and keep the pending record.
+    let mut written = 0;
+    let apply = (|| -> Result<(), String> {
+        for (index, path) in paths.iter().enumerate() {
+            if read(path)? != before[index] {
+                return Err("[DSH_PENDING] DSH 配置已变化，已停止写入".into());
             }
-            if !rollback_failed {
-                let _ = state
-                    .db
-                    .set_setting(RECORD, old_record.as_deref().unwrap_or(""));
-            }
-            return Err(if rollback_failed {
-                format!("{error}；部分配置恢复失败，请检查 DSH 配置")
-            } else {
-                error
-            });
+            write(path, &after[index])?;
+            written += 1;
         }
+        next_record.pending = false;
+        for (path, expected) in paths.iter().zip(&after) {
+            if read(path)? != *expected {
+                return Err("[DSH_PENDING] DSH 配置已变化，未确认写入结果".into());
+            }
+        }
+        integrity(&next_record).map_err(str::to_owned)
+    })();
+    if let Err(error) = apply {
+        let mut rollback_failed = false;
+        for j in (0..written).rev() {
+            rollback_failed |=
+                read(&paths[j]).as_ref() != Ok(&after[j]) || write(&paths[j], &before[j]).is_err();
+        }
+        if !rollback_failed {
+            state
+                .db
+                .set_setting(RECORD, old_record.as_deref().unwrap_or(""))
+                .map_err(|_| "恢复 DSH 配置记录失败")?;
+        }
+        return Err(if rollback_failed {
+            "[DSH_PENDING] 部分配置发生变化，未覆盖外部修改，请检查 DSH 配置".into()
+        } else {
+            error
+        });
     }
-    next_record.pending = false;
     next_record.previous_hashes.clear();
     state
         .db
@@ -547,21 +565,38 @@ pub(super) fn configure_reasoning(
         warnings: vec!["已同步 DSH 桌面端和本机 Web 的模型目录；默认模型用于新会话，已打开的 DSH 请重新加载。自定义 profile 或远程 Web 不在本次配置范围。".into()], error: None })
 }
 
-fn intact(r: &Record) -> bool {
-    !r.pending
-        && check_global(&r.home).is_ok()
-        && r.hashes.len() == 3
-        && paths(&r.home).iter().enumerate().all(|(i, p)| {
-            let Ok(text) = read(p) else { return false };
-            if i == 0 {
-                return credentials_document(&text)
-                    .is_ok_and(|v| credential_hash(&v).as_ref() == r.hashes.first());
+fn integrity(r: &Record) -> Result<(), &'static str> {
+    if r.pending || r.hashes.len() != 3 {
+        return Err("[DSH_PENDING] DSH 配置尚未完成，请先核对原配置");
+    }
+    if check_global(&r.home).is_err() {
+        return Err("[DSH_HOME] DSH 配置位置或全局设置已变化，未覆盖");
+    }
+    for (index, path) in paths(&r.home).iter().enumerate() {
+        let text = read(path).map_err(|_| "[DSH_READ] 无法读取 DSH 配置，请检查文件权限")?;
+        if index == 0 {
+            if !credentials_document(&text)
+                .is_ok_and(|v| credential_hash(&v).as_ref() == r.hashes.first())
+            {
+                return Err("[DSH_CREDENTIAL] DSH 托管凭据已变化，已保留原配置");
             }
-            trusted_profile(&text, r, i)
-                .ok()
-                .and_then(|(_, owned)| owned)
-                .is_some_and(|s| effective_matches(p, &s))
-        })
+        } else if !trusted_profile(&text, r, index)
+            .ok()
+            .and_then(|(_, owned)| owned)
+            .is_some_and(|owned| effective_matches(path, &owned))
+        {
+            return Err(if index == 1 {
+                "[DSH_DESKTOP] DSH 桌面端供应商或默认模型已变化，已保留原配置"
+            } else {
+                "[DSH_WEB] DSH Web 供应商或默认模型已变化，已保留原配置"
+            });
+        }
+    }
+    Ok(())
+}
+
+fn intact(r: &Record) -> bool {
+    integrity(r).is_ok()
 }
 
 // A trusted legacy block can still supply credentials or be restored. Only
@@ -648,9 +683,10 @@ pub(super) fn credential(
     if r.group != group {
         return Ok(None);
     }
-    if !intact(&r) {
-        return Err("DSH 配置已变化，请核对后重新配置".into());
+    if r.home != home() {
+        return Err("[DSH_HOME] DSH 配置目录已变化，未读取旧目录凭据".into());
     }
+    integrity(&r)?;
     Ok(
         credentials_document(&read(&paths(&r.home)[0])?)?["refs"][KEY]
             .as_str()
@@ -666,7 +702,11 @@ pub(super) fn imagegen_credential(
     let Some(r) = record_from_db(db) else {
         return Ok(None);
     };
-    if r.home != home() || r.group.trim().is_empty() || !intact(&r) {
+    if r.home != home() {
+        return Err("[DSH_HOME] DSH 配置目录已变化，未读取旧目录凭据".into());
+    }
+    integrity(&r)?;
+    if r.group.trim().is_empty() {
         return Err("DSH 配置已变化，请核对后重新配置".into());
     }
     let document = credentials_document(&read(&paths(&r.home)[0])?)?;
@@ -796,6 +836,23 @@ mod tests {
             previous_hashes: vec![],
         };
         (home, r)
+    }
+
+    #[test]
+    fn recovery_distinguishes_credential_and_profile_changes_without_writing() {
+        let (_tmp, r) = fixture();
+        let files = paths(&r.home);
+        for (i, code) in ["DSH_CREDENTIAL", "DSH_DESKTOP", "DSH_WEB"]
+            .iter()
+            .enumerate()
+        {
+            let before = read(&files[i]).unwrap();
+            write(&files[i], "[]").unwrap();
+            assert!(integrity(&r).unwrap_err().contains(code));
+            assert_eq!(read(&files[i]).unwrap(), "[]");
+            write(&files[i], &before).unwrap();
+        }
+        assert!(intact(&r));
     }
 
     #[test]

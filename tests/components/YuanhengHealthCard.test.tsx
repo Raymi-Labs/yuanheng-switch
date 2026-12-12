@@ -80,6 +80,43 @@ describe("diagnostic snapshots", () => {
     });
     rotate.mockResolvedValue({ connection: account, failedTools: [] });
   });
+  it("only offers voice groups and restores the shared credential on explicit confirmation", async () => {
+    const done = vi.fn();
+    api.refresh.mockResolvedValue({
+      userId: account.userId,
+      groups: [{ id: "unrelated" }, { id: "voice" }],
+      modelGroups: { "xiaomi/mimo-v2.5-tts-voiceclone": ["voice"] },
+    });
+    render(
+      <YuanhengHealthCard credentialPrompt="voice" onPromptClose={done} />,
+    );
+    const confirm = await screen.findByRole("button", { name: "确认恢复" });
+    expect(screen.queryByText(/unrelated/)).toBeNull();
+    expect(rotate).not.toHaveBeenCalled();
+    fireEvent.click(confirm);
+    await waitFor(() => expect(done).toHaveBeenCalledWith(true));
+    expect(rotate).toHaveBeenCalledTimes(1);
+    expect(rotate).toHaveBeenCalledWith({
+      userId: account.userId,
+      group: "voice",
+      affectedTools: [],
+    });
+    expect(diagnostics.refetch).not.toHaveBeenCalled();
+    expect(repair).not.toHaveBeenCalled();
+  });
+  it("lets a user cancel a direct recovery even while group discovery is pending", () => {
+    const done = vi.fn();
+    api.refresh.mockReturnValue(new Promise(() => {}));
+    render(
+      <YuanhengHealthCard
+        credentialPrompt="credentials"
+        onPromptClose={done}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "稍后处理" }));
+    expect(done).toHaveBeenCalledOnce();
+    expect(rotate).not.toHaveBeenCalled();
+  });
   it("the nearby diagnostic entry never presents repair/rotation/rollback actions", async () => {
     diagnostics.data.status = "error";
     diagnostics.data.checks = [

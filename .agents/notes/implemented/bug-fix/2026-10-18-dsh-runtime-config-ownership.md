@@ -32,3 +32,5 @@ DSH 0.2.0-rc.2 启动会把 flat credentials 迁移到 version 1 / refs，并添
 ## Consequences
 
 已有配置可直接读取，不靠关闭安全校验放行。仅兼容核实过的 version 1 和现有 profile writer，未知 schema 仍失败；未来上游 schema 变化需要新增兼容验证。凭据和被 DSH 放进标记的非托管行重新序列化可能调整注释/排版，但保留其他引用、records 和偏好值；原有 profile 标记外文本不重写。真实模型连通性与本次磁盘兼容验证分开报告。
+
+完整性检查区分配置目录、托管凭据、桌面和 Web 配置变化。写入前后读回比对，出错只回滚仍匹配本次写入的文件，冲突保留待处理状态。见[桌面故障恢复](../bug-fix/2026-12-13-desktop-recovery.md)。

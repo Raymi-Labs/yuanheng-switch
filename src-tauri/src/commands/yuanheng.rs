@@ -821,6 +821,7 @@ async fn fetch_model_catalog_at(
         .header("Accept", "application/json")
         .header("User-Agent", "yuanheng-desktop/0.1");
     if let Some(group) = group {
+        check_wire_group(group)?;
         request = request.query(&[("group", group)]);
     }
     if profiles {
@@ -892,6 +893,71 @@ async fn catalog_at(
         .bearer_auth(api_token);
     let (value, _) = account_http::get_json_typed(request, Some("模型目录鉴权检查失败")).await?;
     parse_api_models(&value).map_err(account_http::ReadError::Response)
+}
+
+pub(super) fn owner_api_token(
+    state: &AppState,
+    expected_user: &str,
+) -> Result<Option<String>, String> {
+    let check = || -> Result<(), String> {
+        if expected_user.is_empty()
+            || get_yuanheng_secret(state, USER_ID_KEY)?.as_deref() != Some(expected_user)
+            || get_yuanheng_secret(state, SESSION_COOKIE_KEY)?.is_none_or(|v| v.is_empty())
+        {
+            return Err("账号已切换，请重新检查".into());
+        }
+        Ok(())
+    };
+    check()?;
+    let token = get_yuanheng_secret(state, API_TOKEN_KEY)?.filter(|key| !key.trim().is_empty());
+    check()?;
+    Ok(token)
+}
+
+// One read-only check, no diagnostic history, configuration writes or generation.
+#[tauri::command]
+pub async fn check_desktop_catalog(
+    state: State<'_, AppState>,
+    owner: String,
+    voice: bool,
+) -> Result<&'static str, String> {
+    let (status, _) =
+        catalog_access_at(&state, &owner, &yuanheng_client()?, BASE_URL, voice).await?;
+    Ok(status)
+}
+
+pub(super) async fn verified_voice_token(state: &AppState, owner: &str) -> Result<String, String> {
+    let (status, token) =
+        catalog_access_at(state, owner, &yuanheng_client()?, BASE_URL, true).await?;
+    token.ok_or_else(|| format!("[VOICE_ACCESS:{status}] 声音服务尚未通过检查，未发送生成请求"))
+}
+
+async fn catalog_access_at(
+    state: &AppState,
+    owner: &str,
+    client: &reqwest::Client,
+    origin: &str,
+    voice: bool,
+) -> Result<(&'static str, Option<String>), String> {
+    let Some(token) = owner_api_token(state, owner)? else {
+        return Ok(("missing", None));
+    };
+    let result = catalog_at(client, origin, &token).await;
+    if owner_api_token(state, owner)?.as_deref() != Some(&token) {
+        return Err("凭据已变化，请重新检查".into());
+    }
+    Ok(match result {
+        Ok(models) if !voice || models.iter().any(|m| super::voice_clone::is_voice_model(m)) => {
+            ("ready", Some(token))
+        }
+        Ok(_) | Err(account_http::ReadError::Http(reqwest::StatusCode::FORBIDDEN, _)) => {
+            ("denied", None)
+        }
+        Err(account_http::ReadError::Http(reqwest::StatusCode::UNAUTHORIZED, _)) => {
+            ("invalid", None)
+        }
+        Err(_) => ("unknown", None),
+    })
 }
 
 async fn verify_api_token(client: &reqwest::Client, api_token: &str) -> Result<(), String> {
@@ -3340,6 +3406,19 @@ async fn configure_codex_surface(
 }
 
 fn provider_note_value(provider: &Provider, key: &str) -> Option<String> {
+    // Strip only our two formatting delimiters, not the group's own whitespace.
+    if key == "group" && provider.id == MANAGED_PROVIDER_ID {
+        if let Some(group) = provider
+            .notes
+            .as_deref()
+            .and_then(|line| line.strip_prefix("由元衡桌面端自动维护 | group="))
+            .and_then(|tail| tail.rsplit_once(" | reasoning="))
+            .map(|(group, _)| group)
+            .filter(|group| !group.trim().is_empty())
+        {
+            return Some(group.to_owned());
+        }
+    }
     provider
         .notes
         .as_deref()
@@ -4710,6 +4789,48 @@ fn resolve_tool_model(
     }
 }
 
+fn check_wire_group(group: &str) -> Result<(), String> {
+    if group.is_empty()
+        || group.trim() != group
+        || group.contains('|')
+        || group.chars().any(char::is_control)
+    {
+        return Err(
+            "[GROUP_INVALID] 分组标识含首尾空白或保留字符，请联系管理员修正；未切换分组".into(),
+        );
+    }
+    Ok(())
+}
+
+// This is a candidate for a mandatory live lookup, never permission to write.
+// A stale local map must not force refreshing every group or rewriting other tools.
+async fn group_for_live_check(
+    connection: &YuanhengConnectionStatus,
+    model: &str,
+    selected: Option<&str>,
+    client: &reqwest::Client,
+    origin: &str,
+    session: (&str, &str),
+) -> Result<String, String> {
+    let Some(group) = selected else {
+        let group = preferred_group_for_model(connection, model, None)?;
+        check_wire_group(&group)?;
+        return Ok(group);
+    };
+    check_wire_group(group)?;
+    if !connection
+        .model_groups
+        .get(model)
+        .is_some_and(|groups| groups.iter().any(|id| id == group))
+    {
+        let grants = device_credentials::groups_at(client, origin, session.0, session.1).await?;
+        if !grants.iter().any(|g| g.id == group) {
+            return Err("[GROUP_CHANGED] 所选分组已不可用，请同步后重新选择".into());
+        }
+    }
+    Ok(group.to_string())
+}
+
 fn preferred_group_for_model(
     connection: &YuanhengConnectionStatus,
     model: &str,
@@ -4720,28 +4841,25 @@ fn preferred_group_for_model(
         .get(model)
         .cloned()
         .unwrap_or_default();
-    if available.is_empty() {
-        if let Some(group) = requested_group
-            .map(str::trim)
-            .filter(|group| !group.is_empty())
-        {
+    // IDs are opaque. Trimming the selected ID can silently select another billing group.
+    if let Some(group) = requested_group {
+        if group.trim().is_empty() {
+            return Err("[GROUP_CHANGED] 请重新选择有效分组".into());
+        }
+        if available.is_empty() || available.iter().any(|item| item == group) {
             return Ok(group.to_string());
         }
+        return Err(format!(
+            "[GROUP_CHANGED] 模型 {model} 不支持分组 {group}，请同步后重新选择"
+        ));
+    }
+    if available.is_empty() {
         return connection
             .account
             .as_ref()
             .map(|account| account.group.clone())
-            .filter(|group| !group.is_empty())
+            .filter(|group| !group.trim().is_empty())
             .ok_or_else(|| format!("模型 {model} 当前没有可用令牌分组"));
-    }
-    if let Some(group) = requested_group
-        .map(str::trim)
-        .filter(|group| !group.is_empty())
-    {
-        if available.iter().any(|item| item == group) {
-            return Ok(group.to_string());
-        }
-        return Err(format!("模型 {model} 不支持分组 {group}"));
     }
     if available.iter().any(|group| group == "auto") {
         return Ok("auto".to_string());
@@ -4913,13 +5031,22 @@ async fn preflight_yuanheng_tool_at(
         );
     }
 
-    let group = preferred_group_for_model(&connection, model, requested_group)?;
     let session_cookie = get_yuanheng_secret(state, SESSION_COOKIE_KEY)?
         .filter(|value| !value.is_empty())
         .ok_or_else(|| "元衡登录状态缺失，请重新登录".to_string())?;
     let user_id = get_yuanheng_secret(state, USER_ID_KEY)?
         .filter(|value| !value.is_empty())
         .ok_or_else(|| "元衡用户 ID 缺失".to_string())?;
+    let group = group_for_live_check(
+        &connection,
+        model,
+        requested_group,
+        client,
+        origin,
+        (&session_cookie, &user_id),
+    )
+    .await?;
+    device_credentials::check_owner(state, &session_cookie, &user_id)?;
     match fetch_user_models_at(client, origin, &session_cookie, &user_id, Some(&group)).await {
         Ok(models) if models.iter().any(|item| item == model) => push_preflight_check(
             &mut checks,
@@ -6199,14 +6326,19 @@ pub async fn configure_yuanheng_tools(
                 continue;
             }
         };
-        let group = match preferred_group_for_model(
+        let group = match group_for_live_check(
             &connection,
             &model,
             requested_groups
                 .get(&app_name)
                 .map(String::as_str)
                 .or_else(|| previous.and_then(|item| item.group.as_deref())),
-        ) {
+            &client,
+            BASE_URL,
+            (&session_cookie, &user_id),
+        )
+        .await
+        {
             Ok(group) => group,
             Err(error) => {
                 results.push(YuanhengToolConfigureResult {
@@ -6251,9 +6383,9 @@ pub async fn configure_yuanheng_tools(
             group_models_cache.insert(group.clone(), fetched.clone());
             fetched
         };
-        let (mut group_models, group_models_warning) = match group_models_result {
+        let mut group_models = match group_models_result {
             Ok(models) if models.iter().any(|item| item == &model) => {
-                (terminal_catalog_models(&model, &models), None)
+                terminal_catalog_models(&model, &models)
             }
             Ok(_) => {
                 results.push(YuanhengToolConfigureResult {
@@ -6267,13 +6399,18 @@ pub async fn configure_yuanheng_tools(
                 });
                 continue;
             }
-            Err(error) => (
-                vec![model.clone()],
-                Some(format!(
-                    "读取 {group} 分组模型失败，仅配置当前模型：{error}"
-                )),
-            ),
+            Err(error) => {
+                results.push(YuanhengToolConfigureResult {
+                    app: app_name,
+                    configured: false,
+                    model: Some(model),
+                    warnings: vec![],
+                    error: Some(format!("读取分组模型失败，已保留配置：{error}")),
+                });
+                continue;
+            }
         };
+        device_credentials::check_owner(&state, &session_cookie, &user_id)?;
         let token = if let Some(token) = token_cache.get(&group) {
             token.clone()
         } else {
@@ -6432,9 +6569,6 @@ pub async fn configure_yuanheng_tools(
                             .warnings
                             .push(format!("工具已配置，图像技能待处理：{error}"));
                     }
-                }
-                if let Some(warning) = group_models_warning {
-                    result.warnings.push(warning);
                 }
                 result.warnings.push(format!("使用令牌分组：{group}"));
                 if app_name == AppType::Codex.as_str() {
@@ -7822,6 +7956,10 @@ mod tests {
         assert!(state.db.get_setting(API_TOKEN_KEY).unwrap().is_none());
         let router = Router::new()
             .route(
+                "/api/user/self/groups",
+                get(|| async { Json(json!({"success":true,"data":{"group  A":{}}})) }),
+            )
+            .route(
                 "/api/user/models",
                 get(|headers: axum::http::HeaderMap| async move {
                     assert_eq!(headers.get("cookie").unwrap(), "session=fake-test");
@@ -7982,6 +8120,33 @@ mod tests {
         .await
         .unwrap();
         assert!(result.requires_configuration);
+        let stale = preflight_yuanheng_tool_at(
+            &state,
+            CHATGPT_DESKTOP_NAMESPACE,
+            "test-model",
+            Some("group  A"),
+            None,
+            &client,
+            &origin,
+        )
+        .await
+        .unwrap();
+        assert!(stale
+            .checks
+            .iter()
+            .any(|c| c.id == "account" && c.status == "ok"));
+        let revoked = preflight_yuanheng_tool_at(
+            &state,
+            CHATGPT_DESKTOP_NAMESPACE,
+            "test-model",
+            Some("group A"),
+            None,
+            &client,
+            &origin,
+        )
+        .await
+        .unwrap_err();
+        assert!(revoked.contains("GROUP_CHANGED"));
         task.abort();
         let _ = task.await;
         crate::secure_storage::clear_for_tests();
@@ -9148,6 +9313,107 @@ mod tests {
             preferred_group_for_model(&connection, "gpt-5.6-sol", None).unwrap(),
             "auto"
         );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn recovery_voice_access_checks_token_catalog_without_generation() {
+        use axum::{routing::get, Json, Router};
+        let (_home, state) = isolated_state();
+        let connection = YuanhengConnectionStatus {
+            connected: true,
+            user_id: Some("synthetic-owner".into()),
+            ..Default::default()
+        };
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let router = Router::new().route(
+            "/v1/models",
+            get(|headers: axum::http::HeaderMap| async move {
+                use axum::http::StatusCode;
+                let (status, models) = match headers.get("authorization").unwrap().to_str().unwrap()
+                {
+                    "Bearer permitted" => {
+                        (StatusCode::OK, json!([{"id":"mimo-v2.5-tts-voiceclone"}]))
+                    }
+                    "Bearer excluded" => (StatusCode::OK, json!([{"id":"some-other-model"}])),
+                    "Bearer forbidden" => (StatusCode::FORBIDDEN, json!([])),
+                    "Bearer invalid" => (StatusCode::UNAUTHORIZED, json!([])),
+                    _ => (StatusCode::SERVICE_UNAVAILABLE, json!([])),
+                };
+                (status, Json(json!({"data":models})))
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        for (key, expected) in [
+            ("", "missing"),
+            ("permitted", "ready"),
+            ("excluded", "denied"),
+            ("invalid", "invalid"),
+            ("forbidden", "denied"),
+            ("offline", "unknown"),
+        ] {
+            persist_connection(
+                &state,
+                "synthetic-cookie",
+                "synthetic-owner",
+                key,
+                1,
+                &connection,
+            )
+            .unwrap();
+            let (status, token) =
+                catalog_access_at(&state, "synthetic-owner", &client, &origin, true)
+                    .await
+                    .unwrap();
+            assert_eq!(status, expected);
+            assert_eq!(token.as_deref(), (status == "ready").then_some(key));
+            if key == "excluded" {
+                assert_eq!(
+                    catalog_access_at(&state, "synthetic-owner", &client, &origin, false)
+                        .await
+                        .unwrap()
+                        .0,
+                    "ready"
+                );
+            }
+            assert!(
+                catalog_access_at(&state, "wrong-owner", &client, &origin, true)
+                    .await
+                    .is_err()
+            );
+        }
+        server.abort();
+        let _ = server.await;
+    }
+
+    #[test]
+    fn recovery_preserves_exact_group_identity() {
+        let model = "gpt-test";
+        let group = "group  A ";
+        let connection = YuanhengConnectionStatus {
+            model_groups: HashMap::from([(model.into(), vec![group.into()])]),
+            ..Default::default()
+        };
+        assert_eq!(
+            preferred_group_for_model(&connection, model, Some(group)).as_deref(),
+            Ok(group)
+        );
+        assert!(preferred_group_for_model(&connection, model, Some("group  A")).is_err());
+        assert!(preferred_group_for_model(&connection, model, Some("   ")).is_err());
+        let provider =
+            managed_provider(&AppType::Codex, "synthetic", model, group, "high").unwrap();
+        assert_eq!(provider_group(&provider).as_deref(), Some(group));
+        assert_eq!(provider_reasoning(&provider).as_deref(), Some("high"));
+        assert!(check_wire_group(group).is_err());
+        assert!(check_wire_group("group  A").is_ok());
+        assert!(check_wire_group("group | alternate").is_err());
+        let exact = YuanhengConnectionStatus {
+            model_groups: HashMap::from([(model.into(), vec!["group  A".into()])]),
+            ..Default::default()
+        };
+        assert!(preferred_group_for_model(&exact, model, Some(group)).is_err());
     }
 
     #[test]

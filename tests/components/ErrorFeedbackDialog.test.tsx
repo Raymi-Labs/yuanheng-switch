@@ -77,6 +77,26 @@ describe("ErrorFeedbackDialog", () => {
     clearFeedbackErrors();
   });
 
+  it("previews the failing operation's original tool after switching pages, without changing the error wire schema", async () => {
+    const entry = recordFeedbackError(
+      "install.verified",
+      "installation failed",
+      { view: "tools", tool: "claude" },
+    );
+    render(<ErrorFeedbackDialog />);
+    open(entry.id);
+    await waitFor(() => expect(mocks.version).toHaveBeenCalledOnce());
+    const preview = JSON.parse(
+      screen.getByTestId("feedback-preview").textContent!,
+    );
+    expect(preview.context).toEqual({ view: "tools", tool: "claude" });
+    expect(Object.keys(preview.errors[0]).sort()).toEqual([
+      "message",
+      "occurredAt",
+      "source",
+    ]);
+    expect(mocks.submit).not.toHaveBeenCalled();
+  });
   it("previews only sanitized selected errors and waits for a platform receipt", async () => {
     recordFeedbackError("notification", "another unrelated failure");
     const selected = recordFeedbackError(

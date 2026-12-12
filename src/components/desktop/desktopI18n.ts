@@ -10,6 +10,13 @@ import { DESKTOP_ZH_TW } from "./desktopI18n.zhTW";
 type Values = Record<string, string | number | null | undefined>;
 
 export const DESKTOP_EN: Record<string, string> = {
+  需要修复: "Needs repair",
+  "正在读取可用分组…": "Loading available groups…",
+  "没有可用的声音模型分组，请联系管理员核对权限":
+    "No voice model groups available. Check permissions with your administrator.",
+  "Claude Code 是命令行工具，与 Claude Desktop 分开检测。":
+    "Claude Code is a CLI, detected separately from Claude Desktop.",
+  "检测失败，请重试": "Detection failed. Try again.",
   余额暂未同步: "Balance not synced yet",
   ...COMMERCE_EN,
   恢复统一令牌: "Restore shared token",

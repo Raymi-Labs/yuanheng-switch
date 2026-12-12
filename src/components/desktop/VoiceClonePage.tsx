@@ -16,6 +16,9 @@ import {
   Waves,
 } from "lucide-react";
 import { toast } from "@/lib/toast";
+import { recoveryText as tr } from "@/lib/desktopRecovery";
+import { YuanhengHealthCard } from "./YuanhengHealthCard";
+import type { VoiceAccess } from "@/lib/api/voice-clone";
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -75,10 +78,6 @@ interface VoiceProfile {
   reference: ReferenceAudio;
 }
 
-function modelMatchesVoiceClone(model: string): boolean {
-  return model.toLowerCase().replace(/^xiaomi\//, "") === MODEL;
-}
-
 export function VoiceClonePage() {
   const { t } = useTranslation();
   const { data: connection } = useYuanhengConnection();
@@ -103,9 +102,40 @@ export function VoiceClonePage() {
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [isGenerating, setIsGenerating] = useState(false);
 
-  const modelAvailable = Boolean(
-    connection?.models.some(modelMatchesVoiceClone),
-  );
+  const owner = connection?.userId;
+  const [access, setAccess] = useState<VoiceAccess | "checking">("checking");
+  const [checkingRevision, recheck] = useState(0);
+  const [setup, setSetup] = useState(false);
+  const generationInFlight = useRef(false);
+  const mounted = useRef(false);
+  const recordingPending = useRef(false);
+  const modelAvailable = access === "ready";
+  const needsSetup = access === "missing" || access === "invalid";
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (!owner) {
+      setAccess("unknown");
+      return;
+    }
+    let current = true;
+    setAccess("checking");
+    void voiceCloneApi.checkAccess(owner).then(
+      (value) => {
+        if (current) setAccess(value);
+      },
+      () => {
+        if (current) setAccess("unknown");
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [owner, connection?.lastSyncedAt, checkingRevision]);
 
   useEffect(() => {
     if (!reference) {
@@ -226,9 +256,13 @@ export function VoiceClonePage() {
       toast.error(t("desktop.voiceClone.recordingUnsupported"));
       return;
     }
+    if (recordingPending.current || recordingRef.current) return;
+    recordingPending.current = true;
+    let stream: MediaStream | undefined;
+    let context: AudioContext | undefined;
     try {
       clearOutput();
-      const stream = await navigator.mediaDevices.getUserMedia({
+      stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           channelCount: 1,
           echoCancellation: true,
@@ -236,7 +270,11 @@ export function VoiceClonePage() {
           autoGainControl: true,
         },
       });
-      const context = new AudioContext();
+      if (!mounted.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      context = new AudioContext();
       const source = context.createMediaStreamSource(stream);
       const processor = context.createScriptProcessor(4096, 1, 1);
       const silentGain = context.createGain();
@@ -269,13 +307,19 @@ export function VoiceClonePage() {
         }
       }, 250);
     } catch (error) {
-      toast.error(t("desktop.voiceClone.recordingFailed"), {
-        description: extractErrorMessage(error),
-      });
+      stream?.getTracks().forEach((track) => track.stop());
+      void context?.close().catch(() => undefined);
+      if (mounted.current)
+        toast.error(t("desktop.voiceClone.recordingFailed"), {
+          description: extractErrorMessage(error),
+        });
+    } finally {
+      recordingPending.current = false;
     }
   };
 
   const handleGenerate = async () => {
+    if (generationInFlight.current || !owner || !modelAvailable) return;
     if (!reference) {
       toast.error(t("desktop.voiceClone.referenceRequired"));
       return;
@@ -289,16 +333,24 @@ export function VoiceClonePage() {
       return;
     }
 
+    generationInFlight.current = true;
     setIsGenerating(true);
-    clearOutput();
     try {
-      const result = await voiceCloneApi.generate({
-        referenceAudioBase64: await blobToBase64(reference.blob),
-        mimeType: reference.mimeType,
-        text: text.trim(),
-        instruction: instruction.trim(),
-        consentConfirmed,
-      });
+      // Native code verifies the very token used for generation before the first POST.
+      const audio = await blobToBase64(reference.blob);
+      if (!mounted.current) return;
+      clearOutput();
+      const result = await voiceCloneApi.generate(
+        {
+          referenceAudioBase64: audio,
+          mimeType: reference.mimeType,
+          text: text.trim(),
+          instruction: instruction.trim(),
+          consentConfirmed,
+        },
+        owner,
+      );
+      if (!mounted.current) return;
       const sourceSegments = result.segments?.length
         ? result.segments
         : [
@@ -338,11 +390,22 @@ export function VoiceClonePage() {
       setActiveResult(item);
       toast.success(t("desktop.voiceClone.generateSuccess"));
     } catch (error) {
+      if (!mounted.current) return;
+      const reason = extractErrorMessage(error);
+      const rejected =
+        /^\[VOICE_ACCESS:(missing|invalid|denied|unknown)\]/.exec(reason ?? "");
+      if (rejected) {
+        setAccess(rejected[1] as VoiceAccess);
+        return;
+      }
       toast.error(t("desktop.voiceClone.generateFailed"), {
-        description: extractErrorMessage(error),
+        feedbackTool: "voiceClone",
+        feedbackSource: "voice.generate",
+        description: reason,
       });
     } finally {
-      setIsGenerating(false);
+      generationInFlight.current = false;
+      if (mounted.current) setIsGenerating(false);
     }
   };
 
@@ -361,29 +424,37 @@ export function VoiceClonePage() {
           </span>
           <div className="min-w-0 flex-1">
             <p className="text-[11px] font-semibold">{MODEL}</p>
-            <p className="mt-0.5 text-[10px] text-muted-foreground">
-              {modelAvailable
-                ? t("desktop.voiceClone.modelReady")
-                : t("desktop.voiceClone.modelNotListed")}
-            </p>
           </div>
           <span
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[10px] font-medium",
-              modelAvailable
-                ? "bg-emerald-500/10 text-emerald-600"
-                : "bg-amber-500/10 text-amber-600",
-            )}
+            role="status"
+            className="inline-flex items-center gap-2 text-xs font-medium"
           >
-            {modelAvailable ? (
-              <CheckCircle2 className="h-3.5 w-3.5" />
+            {access === "checking" ? (
+              <Loader2 aria-hidden className="h-4 w-4 animate-spin" />
+            ) : modelAvailable ? (
+              <CheckCircle2 aria-hidden className="h-4 w-4 text-emerald-600" />
             ) : (
-              <AlertCircle className="h-3.5 w-3.5" />
+              <AlertCircle aria-hidden className="h-4 w-4 text-amber-600" />
             )}
             {modelAvailable
               ? t("desktop.voiceClone.available")
-              : t("desktop.voiceClone.tryDirectly")}
+              : access === "checking"
+                ? tr("working", "处理中…")
+                : access === "denied"
+                  ? tr("voiceDenied", "当前凭据无声音模型权限")
+                  : needsSetup
+                    ? tr("voice_missing", "声音服务尚未配置")
+                    : tr("voiceUnknown", "暂时无法确认声音服务")}
           </span>
+          {setup && (
+            <YuanhengHealthCard
+              credentialPrompt="voice"
+              onPromptClose={(saved) => {
+                setSetup(false);
+                if (saved) recheck((x) => x + 1);
+              }}
+            />
+          )}
         </section>
 
         <div className="grid gap-5 py-5 lg:grid-cols-[1.1fr_0.9fr]">
@@ -613,20 +684,34 @@ export function VoiceClonePage() {
               <span>{t("desktop.voiceClone.consentLabel")}</span>
             </label>
 
-            <Button
-              className="w-full"
-              disabled={isGenerating || isRecording}
-              onClick={() => void handleGenerate()}
-            >
-              {isGenerating ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <WandSparkles className="h-4 w-4" />
-              )}
-              {isGenerating
-                ? t("desktop.voiceClone.generating")
-                : t("desktop.voiceClone.generate")}
-            </Button>
+            {modelAvailable || isGenerating ? (
+              <Button
+                className="w-full"
+                disabled={isGenerating || isRecording}
+                onClick={() => void handleGenerate()}
+              >
+                {isGenerating ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <WandSparkles className="h-4 w-4" />
+                )}
+                {isGenerating
+                  ? t("desktop.voiceClone.generating")
+                  : t("desktop.voiceClone.generate")}
+              </Button>
+            ) : (
+              <Button
+                className="w-full"
+                disabled={access === "checking" || isRecording || setup}
+                onClick={() =>
+                  needsSetup ? setSetup(true) : recheck((x) => x + 1)
+                }
+              >
+                {needsSetup
+                  ? tr("voice", "配置声音服务")
+                  : tr("check", "重新检查")}
+              </Button>
+            )}
           </div>
 
           <section className="min-h-[360px] rounded-xl border bg-card/60 p-5">

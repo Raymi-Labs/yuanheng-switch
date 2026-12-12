@@ -16,6 +16,11 @@ pub async fn start_proxy_server(
     state.proxy_service.start().await
 }
 
+#[tauri::command]
+pub async fn recover_desktop_core(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    state.proxy_service.recover_desktop_core().await
+}
+
 /// 停止代理服务器（仅停止服务，不恢复/清理 Live 接管状态）
 #[tauri::command]
 pub async fn stop_proxy_server(state: tauri::State<'_, AppState>) -> Result<(), String> {

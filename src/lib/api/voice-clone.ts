@@ -22,8 +22,20 @@ export interface VoiceCloneSegment {
   finalTextPreview: string | null;
 }
 
+export type VoiceAccess =
+  | "ready"
+  | "missing"
+  | "invalid"
+  | "denied"
+  | "unknown";
 export const voiceCloneApi = {
-  generate(request: VoiceCloneRequest): Promise<VoiceCloneResult> {
-    return invoke("generate_yuanheng_voice_clone", { request });
+  checkAccess(owner: string): Promise<VoiceAccess> {
+    return invoke("check_desktop_catalog", { owner, voice: true });
+  },
+  generate(
+    request: VoiceCloneRequest,
+    owner: string,
+  ): Promise<VoiceCloneResult> {
+    return invoke("generate_yuanheng_voice_clone", { request, owner });
   },
 };

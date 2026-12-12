@@ -4,6 +4,13 @@ import { MEDIA_JA } from "./mediaStudioTranslations";
 import { COMMERCE_JA } from "./accioCommerceTranslations";
 import { BROWSER_LOGIN_JA } from "./browserLoginTranslations";
 export const DESKTOP_JA: Record<string, string> = {
+  需要修复: "修復が必要",
+  "正在读取可用分组…": "グループを読み込み中…",
+  "没有可用的声音模型分组，请联系管理员核对权限":
+    "音声モデルのグループがありません。管理者に確認してください",
+  "Claude Code 是命令行工具，与 Claude Desktop 分开检测。":
+    "Claude Code は Claude Desktop とは別の CLI です。",
+  "检测失败，请重试": "検出できません。再試行してください",
   余额暂未同步: "残高は未同期です",
   ...COMMERCE_JA,
   恢复统一令牌: "共通トークンを復旧",

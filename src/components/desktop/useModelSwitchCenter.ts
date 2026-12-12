@@ -443,7 +443,7 @@ export function useModelSwitchCenter() {
       clearToolInventoryCache();
       await inventory.refetch();
     } catch (error) {
-      showToolInstallError(error);
+      showToolInstallError(error, app, retryBootstrap);
     }
   };
 
@@ -670,7 +670,10 @@ export function useModelSwitchCenter() {
           else delete next[app];
           return next;
         });
-        toast.error(extractErrorMessage(error) || dt("模型切换失败"));
+        toast.error(extractErrorMessage(error) || dt("模型切换失败"), {
+          feedbackTool: app,
+          feedbackSource: "configure",
+        });
       }
     } finally {
       finishOperation(app, operationId);
@@ -838,7 +841,10 @@ export function useModelSwitchCenter() {
       return true;
     } catch (error) {
       if (isCurrentOperation(app, operationId)) {
-        toast.error(extractErrorMessage(error) || dt("启动失败"));
+        const message = extractErrorMessage(error) || dt("启动失败");
+        if (app === "chatgpt-desktop" && message.includes("本机绕过环境未确认"))
+          markRestartRequired(app);
+        toast.error(message, { feedbackTool: app, feedbackSource: "launch" });
       }
     } finally {
       finishOperation(app, operationId);

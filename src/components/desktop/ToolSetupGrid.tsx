@@ -156,6 +156,7 @@ export const reasoningLabel = (
       : dt(REASONING_LABELS[level]);
 
 interface ToolSetupGridProps {
+  issues?: string[];
   activeApp?: YuanhengToolId;
   compact?: boolean;
   onSetActiveApp?: (app: YuanhengToolId) => void;
@@ -178,6 +179,7 @@ export function ToolSetupGrid(props: ToolSetupGridProps) {
 }
 
 function ToolSetupGridContent({
+  issues = [],
   activeApp,
   compact = false,
   onSetActiveApp,
@@ -407,6 +409,10 @@ function ToolSetupGridContent({
               }),
             )
             .join("；"),
+          {
+            feedbackTool: failed.length === 1 ? failed[0].app : "multiple",
+            feedbackSource: "configure",
+          },
         );
       }
       return succeeded.length > 0 && failed.length === 0;
@@ -416,7 +422,10 @@ function ToolSetupGridContent({
         onConfigured?.();
         return false;
       }
-      toast.error(extractErrorMessage(error) || dt("工具配置失败"));
+      toast.error(extractErrorMessage(error) || dt("工具配置失败"), {
+        feedbackTool: apps.length === 1 ? apps[0] : "multiple",
+        feedbackSource: "configure",
+      });
       return false;
     } finally {
       endAction();
@@ -460,7 +469,10 @@ function ToolSetupGridContent({
         else delete next.codex;
         return next;
       });
-      toast.error(extractErrorMessage(error) || dt("模型切换失败"));
+      toast.error(extractErrorMessage(error) || dt("模型切换失败"), {
+        feedbackTool: "codex",
+        feedbackSource: "configure",
+      });
     } finally {
       endAction();
     }
@@ -549,7 +561,7 @@ function ToolSetupGridContent({
       clearToolInventoryCache();
       await versions.refetch();
     } catch (error) {
-      showToolInstallError(error);
+      showToolInstallError(error, app, refresh);
     }
   };
 
@@ -666,7 +678,10 @@ function ToolSetupGridContent({
       );
       if (app === "accio-work") await activationStatuses.refetch();
     } catch (error) {
-      toast.error(extractErrorMessage(error) || dt("启动失败"));
+      const message = extractErrorMessage(error) || dt("启动失败");
+      if (app === "chatgpt-desktop" && message.includes("本机绕过环境未确认"))
+        markRestartRequired(app);
+      toast.error(message, { feedbackTool: app, feedbackSource: "launch" });
     } finally {
       endAction();
     }
@@ -858,6 +873,13 @@ function ToolSetupGridContent({
             claudeDesktopMode.data?.mode === "official" &&
             !claudeDesktopMode.setupRequested;
           const configured = officialClaude || Boolean(status?.configured);
+          const issue =
+            !officialClaude &&
+            issues.includes(app) &&
+            !(
+              (app === "codex" || app === "chatgpt-desktop") &&
+              codexAccountMode.data?.mode === "official"
+            );
           const selectable = Boolean(
             connection?.connected &&
               (installed || app === "dsh") &&
@@ -925,6 +947,8 @@ function ToolSetupGridContent({
           return (
             <article
               key={app}
+              data-recovery-panel={app}
+              tabIndex={-1}
               className={cn(
                 "animate-rise-in flex flex-col rounded-2xl border bg-card p-4 shadow-sm transition-colors",
                 activeApp === app && "border-primary/35 ring-1 ring-primary/10",
@@ -980,18 +1004,22 @@ function ToolSetupGridContent({
                 <span
                   className={cn(
                     "rounded-full px-2 py-0.5 text-[9px] font-semibold",
-                    configured
-                      ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                      : status?.needsUpdate
-                        ? "bg-amber-500/10 text-amber-700 dark:text-amber-300"
-                        : "bg-muted text-muted-foreground",
+                    issue
+                      ? "bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                      : configured
+                        ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                        : status?.needsUpdate
+                          ? "bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                          : "bg-muted text-muted-foreground",
                   )}
                 >
-                  {configured
-                    ? dt(app === "accio-work" ? "配置已保存" : "已配置")
-                    : status?.needsUpdate
-                      ? dt("需更新")
-                      : dt("待配置")}
+                  {issue
+                    ? dt("需要修复")
+                    : configured
+                      ? dt(app === "accio-work" ? "配置已保存" : "已配置")
+                      : status?.needsUpdate
+                        ? dt("需更新")
+                        : dt("待配置")}
                 </span>
               </div>
 

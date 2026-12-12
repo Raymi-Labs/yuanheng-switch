@@ -9,7 +9,10 @@ use tauri::State;
 
 use crate::store::AppState;
 
-const API_TOKEN_SETTING_KEY: &str = "yuanheng_api_token";
+pub(super) fn is_voice_model(id: &str) -> bool {
+    let model = id.to_ascii_lowercase();
+    model.strip_prefix("xiaomi/").unwrap_or(&model) == VOICE_CLONE_MODEL
+}
 use crate::yuanheng_endpoints::CHAT_URL as VOICE_CLONE_ENDPOINT;
 const VOICE_CLONE_MODEL: &str = "mimo-v2.5-tts-voiceclone";
 const MAX_REFERENCE_BASE64_BYTES: usize = 10_000_000;
@@ -275,13 +278,14 @@ async fn read_limited_response(response: reqwest::Response) -> Result<Vec<u8>, S
 pub async fn generate_yuanheng_voice_clone(
     state: State<'_, AppState>,
     request: VoiceCloneRequest,
+    owner: String,
 ) -> Result<VoiceCloneResult, String> {
     let request = validate_voice_clone_request(request)?;
-    let api_token = super::yuanheng::get_yuanheng_secret(&state, API_TOKEN_SETTING_KEY)?
-        .filter(|token| !token.trim().is_empty())
-        .ok_or_else(|| "请先在连接诊断中选择支持声音模型的分组，配置通用凭据".to_string())?;
+    let api_token = super::yuanheng::verified_voice_token(&state, &owner).await?;
 
     let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
         .connect_timeout(Duration::from_secs(20))
         .timeout(Duration::from_secs(180))
         .build()
@@ -290,6 +294,10 @@ pub async fn generate_yuanheng_voice_clone(
     let mut segments = Vec::with_capacity(text_segments.len());
     let mut total_audio_bytes = 0usize;
     for (index, segment_text) in text_segments.iter().enumerate() {
+        if super::yuanheng::owner_api_token(&state, &owner)?.as_deref() != Some(api_token.as_str())
+        {
+            return Err("账号或声音服务配置已变化，已停止提交后续分段".into());
+        }
         let segment = generate_voice_clone_segment(&client, &api_token, &request, segment_text)
             .await
             .map_err(|error| {
