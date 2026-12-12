@@ -1,3 +1,5 @@
+import { recoveryEvent, recoveryText as tr } from "@/lib/desktopRecovery";
+import { getFeedbackContext } from "@/lib/feedbackContext";
 import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -41,6 +43,8 @@ import { LoopbackProxyCompatibility } from "./LoopbackProxyCompatibility";
 
 interface YuanhengHealthCardProps {
   compact?: boolean;
+  credentialPrompt?: "voice" | "credentials";
+  onPromptClose?: (saved?: boolean) => void;
   initiallyExpanded?: boolean;
   // Hides explicit repairs; the existing diagnostic command can maintain history routes.
   checkOnly?: boolean;
@@ -81,6 +85,8 @@ const STATUS_META = {
 
 export function YuanhengHealthCard({
   compact = false,
+  credentialPrompt,
+  onPromptClose,
   initiallyExpanded = false,
   checkOnly = false,
   onOpenConnection,
@@ -104,6 +110,13 @@ export function YuanhengHealthCard({
   const [credentialGroup, setCredentialGroup] = useState("");
   const [credentialLoading, setCredentialLoading] = useState(false);
   const credentialBusy = useRef(false);
+  const alive = useRef(false);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
   const currentUser = useRef(connection?.userId);
   currentUser.current = connection?.userId;
   useEffect(() => {
@@ -126,6 +139,9 @@ export function YuanhengHealthCard({
     report?.checks.map((check) => check.action).filter(Boolean) ?? [],
   );
 
+  const localFailure = report?.checks.some(
+    (check) => check.id === "local_route" && check.status === "error",
+  );
   const handlePrimaryAction = async () => {
     if (!report || checkOnly) {
       const result = await diagnostics.refetch();
@@ -134,6 +150,15 @@ export function YuanhengHealthCard({
     }
     if (!connection?.connected || actions.has("login")) {
       onOpenConnection?.();
+      return;
+    }
+    if (localFailure) {
+      const { scope, tool } = getFeedbackContext();
+      window.dispatchEvent(
+        new CustomEvent(recoveryEvent, {
+          detail: { action: "core", scope, tool },
+        }),
+      );
       return;
     }
     if (actions.has("repair_credentials")) {
@@ -216,12 +241,38 @@ export function YuanhengHealthCard({
     const userId = currentUser.current;
     try {
       const fresh = await yuanhengApi.refresh();
-      if (!userId || fresh.userId !== userId || currentUser.current !== userId)
+      if (!alive.current) return;
+      if (
+        !userId ||
+        fresh.userId !== userId ||
+        currentUser.current !== userId
+      ) {
+        onPromptClose?.();
         return;
+      }
       if (!fresh.groups.length)
         throw new Error(dt("当前没有可用分组，未创建凭据，请联系管理员"));
+      if (credentialPrompt === "voice") {
+        const ids = new Set(
+          Object.entries(fresh.modelGroups)
+            .filter(([model]) =>
+              /^(?:xiaomi\/)?mimo-v2\.5-tts-voiceclone$/i.test(model),
+            )
+            .flatMap(([, groups]) => groups),
+        );
+        const groups = fresh.groups.filter((g) => ids.has(g.id));
+        if (!groups.length)
+          throw new Error(dt("没有可用的声音模型分组，请联系管理员核对权限"));
+        setCredentialGroup(groups.length === 1 ? groups[0].id : "");
+        setCredentialChoice({ userId, groups, apps: [], generalOnly: true });
+        return;
+      }
       const latest = await diagnostics.refetch();
-      if (currentUser.current !== userId) return;
+      if (!alive.current) return;
+      if (currentUser.current !== userId) {
+        onPromptClose?.();
+        return;
+      }
       const generalOnly = latest.isError || !latest.data;
       const checks = generalOnly ? [] : (latest.data?.checks ?? []);
       const apps = checks
@@ -239,6 +290,8 @@ export function YuanhengHealthCard({
       );
       setCredentialChoice({ userId, groups: fresh.groups, apps, generalOnly });
     } catch (error) {
+      if (!alive.current || currentUser.current !== userId) return;
+      onPromptClose?.();
       toast.error(
         extractErrorMessage(error) || dt("读取可用分组失败，未创建凭据"),
       );
@@ -263,10 +316,17 @@ export function YuanhengHealthCard({
         userId: credentialChoice.userId,
         affectedTools: credentialChoice.apps,
       });
-      if (currentUser.current !== credentialChoice.userId) return;
+      if (!alive.current || currentUser.current !== credentialChoice.userId)
+        return;
       setCredentialChoice(null);
+      if (credentialPrompt === "voice") {
+        onPromptClose?.(true);
+        return;
+      }
       const checked = await diagnostics.refetch();
-      if (currentUser.current !== credentialChoice.userId) return;
+      onPromptClose?.(true);
+      if (!alive.current || currentUser.current !== credentialChoice.userId)
+        return;
       if (outcome.failedTools.length || outcome.catalogSyncPending) {
         const notices = [];
         if (outcome.failedTools.length)
@@ -304,7 +364,8 @@ export function YuanhengHealthCard({
         );
       }
     } catch (error) {
-      toast.error(dt(extractErrorMessage(error) || "重新生成凭据失败"));
+      if (alive.current && currentUser.current === credentialChoice.userId)
+        toast.error(dt(extractErrorMessage(error) || "重新生成凭据失败"));
     } finally {
       credentialBusy.current = false;
     }
@@ -355,6 +416,98 @@ export function YuanhengHealthCard({
     }
   };
 
+  const started = useRef(false);
+  useEffect(() => {
+    if (!credentialPrompt || started.current || !connection?.userId) return;
+    started.current = true;
+    void openCredentialChoice();
+  }, [credentialPrompt, connection?.userId]);
+  const credentialDialog = (
+    <Dialog
+      open={!!credentialChoice}
+      onOpenChange={(open) => {
+        if (!open && !rotateCredential.isPending) {
+          setCredentialChoice(null);
+          onPromptClose?.();
+        }
+      }}
+    >
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{dt("恢复统一令牌")}</DialogTitle>
+          <DialogDescription>
+            {dt(
+              "已有令牌会复用。若已删除，新令牌使用当前授权分组和账号余额，无独立额度、有效期或模型限制。",
+            )}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-4 px-6 pb-6">
+          {credentialChoice?.generalOnly && credentialPrompt !== "voice" && (
+            <p>{dt("仅恢复通用凭据，工具请重新体检。")}</p>
+          )}
+          {!!credentialChoice?.apps.length && (
+            <p>
+              {dt("同时恢复：{{v0}}", { v0: credentialChoice.apps.join("、") })}
+            </p>
+          )}
+          <select
+            aria-label={dt("通用凭据分组")}
+            className="w-full rounded-md border bg-background p-2"
+            value={credentialGroup}
+            onChange={(e) => setCredentialGroup(e.target.value)}
+            disabled={rotateCredential.isPending}
+          >
+            <option value="">{dt("请选择分组")}</option>
+            {credentialChoice?.groups.map((group) => (
+              <option key={group.id} value={group.id}>
+                {group.description || group.id} ({group.id})
+              </option>
+            ))}
+          </select>
+          <div className="flex justify-end gap-2">
+            <Button
+              disabled={rotateCredential.isPending}
+              variant="outline"
+              onClick={() => {
+                setCredentialChoice(null);
+                onPromptClose?.();
+              }}
+            >
+              {tr("later", "稍后处理")}
+            </Button>
+            <Button
+              disabled={!credentialGroup || rotateCredential.isPending}
+              onClick={() => void rotateDeviceCredential()}
+            >
+              {dt("确认恢复")}
+            </Button>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+  if (credentialPrompt && !credentialChoice)
+    return (
+      <Dialog
+        open
+        onOpenChange={(open) => {
+          if (!open) onPromptClose?.();
+        }}
+      >
+        <DialogContent aria-describedby={undefined}>
+          <DialogHeader>
+            <DialogTitle>{dt("正在读取可用分组…")}</DialogTitle>
+          </DialogHeader>
+          <div className="flex justify-end px-6 pb-5">
+            <Button variant="outline" onClick={() => onPromptClose?.()}>
+              {tr("later", "稍后处理")}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    );
+  if (credentialPrompt) return credentialDialog;
+
   const primaryLabel = diagnostics.isFetching
     ? dt("检查中…")
     : !report
@@ -363,13 +516,16 @@ export function YuanhengHealthCard({
         ? dt("重新检查")
         : !connection?.connected || actions.has("login")
           ? dt("前往登录")
-          : actions.has("configure_tools") && !actions.has("repair_credentials")
-            ? dt("配置工具")
-            : report?.status === "ok" ||
-                (!actions.has("repair_tools") &&
-                  !actions.has("repair_credentials"))
-              ? dt("重新检查")
-              : dt("一键修复");
+          : localFailure
+            ? tr("core", "检查并恢复")
+            : actions.has("configure_tools") &&
+                !actions.has("repair_credentials")
+              ? dt("配置工具")
+              : report?.status === "ok" ||
+                  (!actions.has("repair_tools") &&
+                    !actions.has("repair_credentials"))
+                ? dt("重新检查")
+                : dt("一键修复");
 
   return (
     <section className="overflow-hidden rounded-2xl border bg-card shadow-sm">
@@ -565,51 +721,7 @@ export function YuanhengHealthCard({
           )}
         </div>
       )}
-      <Dialog
-        open={!!credentialChoice}
-        onOpenChange={(open) => {
-          if (!open && !rotateCredential.isPending) setCredentialChoice(null);
-        }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{dt("恢复统一令牌")}</DialogTitle>
-            <DialogDescription>
-              {dt(
-                "已有令牌会复用。若已删除，新令牌使用当前授权分组和账号余额，无独立额度、有效期或模型限制。",
-              )}
-            </DialogDescription>
-          </DialogHeader>
-          {credentialChoice?.generalOnly && (
-            <p>{dt("仅恢复通用凭据，工具请重新体检。")}</p>
-          )}
-          {!!credentialChoice?.apps.length && (
-            <p>
-              {dt("同时恢复：{{v0}}", { v0: credentialChoice.apps.join("、") })}
-            </p>
-          )}
-          <select
-            aria-label={dt("通用凭据分组")}
-            className="w-full rounded-md border bg-background p-2"
-            value={credentialGroup}
-            onChange={(e) => setCredentialGroup(e.target.value)}
-            disabled={rotateCredential.isPending}
-          >
-            <option value="">{dt("请选择分组")}</option>
-            {credentialChoice?.groups.map((group) => (
-              <option key={group.id} value={group.id}>
-                {group.description || group.id} ({group.id})
-              </option>
-            ))}
-          </select>
-          <Button
-            disabled={!credentialGroup || rotateCredential.isPending}
-            onClick={() => void rotateDeviceCredential()}
-          >
-            {dt("确认恢复")}
-          </Button>
-        </DialogContent>
-      </Dialog>
+      {credentialDialog}
       {report?.supportJson && (
         <Dialog open={previewOpen} onOpenChange={setPreviewOpen}>
           <DialogContent className="max-w-[800px] overflow-hidden" zIndex="top">

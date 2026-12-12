@@ -1,3 +1,4 @@
+import { useToolIssues } from "@/lib/query/yuanheng";
 import type { YuanhengToolId } from "@/lib/api";
 import type { DesktopView } from "./types";
 import { useModelSwitchCenter } from "./useModelSwitchCenter";
@@ -23,6 +24,7 @@ export function WorkspaceDashboard({
   onOpenRoutes,
 }: WorkspaceDashboardProps) {
   const switcher = useModelSwitchCenter();
+  const issues = useToolIssues();
 
   return (
     <div className="mx-auto flex h-full w-full max-w-[1120px] flex-col gap-3.5 overflow-y-auto px-7 pb-8 pt-4">
@@ -33,6 +35,7 @@ export function WorkspaceDashboard({
       <div className="animate-rise-in">
         <FocusToolCard
           switcher={switcher}
+          issues={issues}
           focusApp={focusApp}
           availableTools={availableTools}
           onToolChange={onToolChange}

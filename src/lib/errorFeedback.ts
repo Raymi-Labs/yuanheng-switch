@@ -2,6 +2,7 @@ export interface FeedbackError {
   readonly id: string;
   readonly occurredAt: string;
   readonly source: string;
+  readonly context?: Readonly<{ view: string; tool: string }>;
   readonly message: string;
 }
 
@@ -188,11 +189,15 @@ function errorMessage(value: unknown): string {
 export function recordFeedbackError(
   source: string,
   message: unknown,
+  context?: { view: string; tool: string },
 ): FeedbackError {
   const occurredAt = new Date().toISOString();
   const entry: FeedbackError = Object.freeze({
     id: `error-${Date.now().toString(36)}-${(++sequence).toString(36)}`,
     occurredAt,
+    ...(context && {
+      context: Object.freeze({ view: context.view, tool: context.tool }),
+    }),
     source: /^[a-zA-Z0-9._-]+$/.test(source) ? source.slice(0, 64) : "unknown",
     message:
       sanitizeFeedbackText(errorMessage(message)).trim() || "[empty error]",

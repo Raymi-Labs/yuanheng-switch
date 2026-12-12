@@ -89,6 +89,7 @@ import type { DesktopView } from "@/components/desktop/types";
 import { useYuanhengConnection } from "@/lib/query/yuanheng";
 import { PlatformAnnouncementCenter } from "@/components/desktop/PlatformAnnouncementCenter";
 import { ErrorFeedbackButton } from "@/components/desktop/ErrorFeedbackButton";
+import { DesktopRecovery } from "@/components/desktop/DesktopRecovery";
 import { updateFeedbackContext } from "@/lib/feedbackContext";
 
 import { DESKTOP_TOOLS, isCoreApp } from "@/config/desktopTools";
@@ -253,7 +254,8 @@ function App() {
           ? yuanhengConnection.userId
           : null,
         view: yuanhengConnection?.connected ? view : "login",
-        tool: activeTool,
+        tool:
+          view === "voiceClone" || view === "mediaStudio" ? view : activeTool,
       },
       yuanhengConnection?.baseUrl,
     );
@@ -536,7 +538,14 @@ function App() {
           />
         );
       case "voiceClone":
-        return <VoiceClonePage />;
+        return (
+          <VoiceClonePage
+            key={JSON.stringify([
+              yuanhengConnection?.baseUrl,
+              yuanhengConnection?.userId,
+            ])}
+          />
+        );
       case "mediaStudio":
         return <MediaStudioPage />;
       case "network":
@@ -966,6 +975,13 @@ function App() {
       {yuanhengConnection?.connected && (
         <>
           <OnboardingWizard open={onboardingOpen} onFinish={finishOnboarding} />
+          <DesktopRecovery
+            key={JSON.stringify([
+              yuanhengConnection?.baseUrl,
+              yuanhengConnection?.userId,
+            ])}
+            navigate={navigate}
+          />
           <DeepLinkImportDialog />
         </>
       )}

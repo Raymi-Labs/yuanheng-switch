@@ -763,8 +763,11 @@ fn finish_lifecycle_output(output: &std::process::Output) -> Result<(), String> 
     }
     let stderr = decode_command_output(&output.stderr);
     let stdout = decode_command_output(&output.stdout);
+    if stderr.contains("[NPM_RUNTIME_REQUIRED]") || stdout.contains("[NPM_RUNTIME_REQUIRED]") {
+        return Err("[NPM_RUNTIME_REQUIRED] 当前环境已找到 Node.js，但 npm 无法运行。请检查同一环境的 npm 或修复 Node.js LTS 安装。".into());
+    }
     if stderr.contains("[NODE_RUNTIME_REQUIRED]") || stdout.contains("[NODE_RUNTIME_REQUIRED]") {
-        return Err("[NODE_RUNTIME_REQUIRED] 当前执行环境未检测到可用的 Node.js/npm。请从 https://nodejs.org/en/download 安装 Node.js LTS（包含 npm），重启客户端后重试；WSL 工具须在对应发行版内安装。".to_string());
+        return Err("[NODE_RUNTIME_REQUIRED] 当前执行环境未检测到可用的 Node.js/npm。请从 https://nodejs.org/en/download 安装 Node.js LTS（包含 npm），重启客户端后重试。".to_string());
     }
     let raw = if stderr.trim().is_empty() {
         stdout.trim()
@@ -1261,7 +1264,7 @@ fn guard_posix_npm_install(tool: &str, command: String) -> String {
         Some(npm) => command.replace(
             npm,
             &format!(
-                "if node --version >/dev/null 2>&1 && npm --version >/dev/null 2>&1; then {npm}; else echo '[NODE_RUNTIME_REQUIRED]' >&2; exit 86; fi"
+                "if node --version >/dev/null 2>&1; then if npm --version >/dev/null 2>&1; then {npm}; else echo '[NPM_RUNTIME_REQUIRED]' >&2; exit 86; fi; else echo '[NODE_RUNTIME_REQUIRED]' >&2; exit 86; fi"
             ),
         ),
         None => command,
@@ -1270,7 +1273,7 @@ fn guard_posix_npm_install(tool: &str, command: String) -> String {
 
 #[cfg(target_os = "windows")]
 fn guard_windows_npm_install(tool: &str, command: &str) -> String {
-    let check = "node --version >nul 2>nul\r\nif errorlevel 1 (echo [NODE_RUNTIME_REQUIRED] 1>&2 & exit /b 86)\r\ncall npm --version >nul 2>nul\r\nif errorlevel 1 (echo [NODE_RUNTIME_REQUIRED] 1>&2 & exit /b 86)";
+    let check = "node --version >nul 2>nul\r\nif errorlevel 1 (echo [NODE_RUNTIME_REQUIRED] 1>&2 & exit /b 86)\r\ncall npm --version >nul 2>nul\r\nif errorlevel 1 (echo [NPM_RUNTIME_REQUIRED] 1>&2 & exit /b 86)";
     if command.starts_with("npm ") {
         return format!("{check}\r\ncall {command}");
     }

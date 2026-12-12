@@ -194,3 +194,43 @@ describe("shared tool installation lifecycle", () => {
     expect(isToolLifecycleBusy("codex")).toBe(false);
   });
 });
+
+it("distinguishes a broken command from a missing one after installation", async () => {
+  for (const broken of [false, true]) {
+    invoke.mockImplementation(async (command) =>
+      command === "get_installed_tool_versions"
+        ? [
+            {
+              name: "claude",
+              version: null,
+              installed_but_broken: broken,
+              env_type: "windows",
+            },
+          ]
+        : undefined,
+    );
+    await expect(
+      settingsApi.runToolLifecycleAction(["claude"], "install"),
+    ).rejects.toThrow(broken ? "TOOL_BROKEN" : "TOOL_MISSING");
+  }
+});
+
+it("distinguishes an installed Windows desktop app from the CLI and from WSL", async () => {
+  for (const env_type of ["windows", "wsl"]) {
+    invoke.mockImplementation(async (command, options) =>
+      command === "get_installed_tool_versions"
+        ? options.tools.map((name: string) => ({
+            name,
+            env_type,
+            version: name === "claude-desktop" ? "1.0" : null,
+            installed_but_broken: false,
+          }))
+        : undefined,
+    );
+    await expect(
+      settingsApi.runToolLifecycleAction(["claude"], "install"),
+    ).rejects.toThrow(
+      env_type === "windows" ? "TOOL_DESKTOP_ONLY" : "TOOL_WSL",
+    );
+  }
+});

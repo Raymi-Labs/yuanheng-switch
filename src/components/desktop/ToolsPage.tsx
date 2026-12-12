@@ -1,3 +1,4 @@
+import { useToolIssues } from "@/lib/query/yuanheng";
 import type { YuanhengToolId } from "@/lib/api";
 import { PageHeader } from "./PageHeader";
 import { dt } from "./desktopI18n";
@@ -9,6 +10,7 @@ interface ToolsPageProps {
 }
 
 export function ToolsPage({ activeApp, onSetActiveApp }: ToolsPageProps) {
+  const issues = useToolIssues();
   return (
     <div className="mx-auto flex h-full w-full max-w-[1120px] flex-col overflow-hidden px-7 pt-6">
       <PageHeader
@@ -19,7 +21,11 @@ export function ToolsPage({ activeApp, onSetActiveApp }: ToolsPageProps) {
         )}
       />
       <div className="min-h-0 flex-1 overflow-y-auto pb-8">
-        <ToolSetupGrid activeApp={activeApp} onSetActiveApp={onSetActiveApp} />
+        <ToolSetupGrid
+          issues={issues}
+          activeApp={activeApp}
+          onSetActiveApp={onSetActiveApp}
+        />
       </div>
     </div>
   );

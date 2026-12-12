@@ -65,6 +65,62 @@ fn process_state(pid: u32) -> ProcessState {
     }
 }
 
+#[cfg(windows)]
+pub(super) fn process_birth(pid: u32) -> Option<u64> {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, FILETIME},
+        System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+    };
+    // Read-only process timestamps; no command line, username or handle is persisted.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut times = [FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        }; 4];
+        let [start, exit, kernel, user] = &mut times;
+        let ok = GetProcessTimes(handle, start, exit, kernel, user);
+        CloseHandle(handle);
+        if ok == 0 {
+            return None;
+        }
+        let value = (u64::from(start.dwHighDateTime) << 32) | u64::from(start.dwLowDateTime);
+        (value != 0).then_some(value)
+    }
+}
+
+#[cfg(any(windows, test))]
+fn recorded_state(
+    state: ProcessState,
+    expected: Option<u64>,
+    observed: Option<u64>,
+) -> ProcessState {
+    // Only positive evidence of PID reuse invalidates a stale record. Every
+    // candidate port must still be closed before starting another instance.
+    match (expected, observed) {
+        (Some(a), Some(b)) if a != 0 && b != 0 && a != b => ProcessState::Exited,
+        _ => state,
+    }
+}
+
+pub(super) fn failure_code(probe: &str, guard: &str) -> &'static str {
+    if guard.contains("stage=tcp state=listening")
+        && probe.contains("stage=http")
+        && probe.contains("status=404 ")
+    {
+        "CORE_PORT_MISMATCH"
+    } else if guard.contains("stage=process") && guard.contains("state=alive") {
+        "CORE_STARTING"
+    } else if guard.contains("stage=tcp state=listening") {
+        "CORE_LISTENER"
+    } else {
+        "CORE_UNCONFIRMED"
+    }
+}
+
 fn require_exited(pid: u32, state: ProcessState) -> Result<(), String> {
     match state {
         ProcessState::Exited => Ok(()),
@@ -82,7 +138,20 @@ async fn require_runtime_and_ports_stopped(
         Ok(bytes) => {
             let record: CoreRuntimeRecord = serde_json::from_slice(&bytes)
                 .map_err(|_| "stage=runtime state=invalid".to_string())?;
-            require_exited(record.pid, inspect_process(record.pid))?;
+            let state = inspect_process(record.pid);
+            #[cfg(windows)]
+            let state = recorded_state(state, record.process_birth, process_birth(record.pid));
+            if let Err(reason) = require_exited(record.pid, state) {
+                let ports =
+                    require_ports_stopped_with(candidate_ports(config_dir, config), probe_tcp)
+                        .await;
+                return Err(format!(
+                    "{reason}; {}",
+                    ports
+                        .err()
+                        .unwrap_or_else(|| "stage=tcp state=refused".into())
+                ));
+            }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => {
@@ -492,6 +561,8 @@ mod tests {
             runtime_record_path(dir),
             serde_json::to_vec(&CoreRuntimeRecord {
                 pid,
+                #[cfg(windows)]
+                process_birth: None,
                 address: "127.0.0.1".into(),
                 port,
                 binary_id: "synthetic".into(),
@@ -502,6 +573,42 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn recovery_reused_pid_and_port_conflict_are_distinct() {
+        use ProcessState::*;
+        assert_eq!(recorded_state(Alive, Some(10), Some(11)), Exited);
+        assert_eq!(recorded_state(Alive, Some(10), Some(10)), Alive);
+        assert_eq!(recorded_state(Unknown, Some(10), None), Unknown);
+        assert_eq!(recorded_state(Alive, None, Some(11)), Alive);
+        assert_eq!(recorded_state(Unknown, Some(0), Some(11)), Unknown);
+        assert_eq!(
+            failure_code(
+                "stage=http port=15721 status=404 elapsed_ms=1",
+                "stage=tcp state=listening"
+            ),
+            "CORE_PORT_MISMATCH"
+        );
+        assert_eq!(
+            failure_code(
+                "stage=request kind=connect",
+                "stage=process state=alive; stage=tcp state=refused"
+            ),
+            "CORE_STARTING"
+        );
+        assert_eq!(
+            failure_code("stage=request kind=connect", "stage=process state=unknown"),
+            "CORE_UNCONFIRMED"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn recovery_can_read_own_windows_creation_time() {
+        let first = process_birth(std::process::id()).unwrap();
+        assert_ne!(first, 0);
+        assert_eq!(process_birth(std::process::id()), Some(first));
     }
 
     #[test]

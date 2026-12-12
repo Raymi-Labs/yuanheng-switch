@@ -74,7 +74,9 @@ export function ErrorFeedbackDialog() {
       const selected = available.find((entry) => entry.id === errorId);
       setErrors(selected ? [selected] : available);
       const current = getFeedbackContext();
-      setCapturedContext({ view: current.view, tool: current.tool });
+      setCapturedContext(
+        selected?.context ?? { view: current.view, tool: current.tool },
+      );
       setReceipt(null);
       setFailure("");
       setCopied(false);

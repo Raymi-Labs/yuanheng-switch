@@ -37,7 +37,7 @@ pub(super) async fn load_catalog(
         .filter(|s| s.connected && s.user_id.as_deref() == Some(owner) && s.base_url == BASE_URL);
     let (names, snapshot) =
         fetch_model_catalog_at(client, origin, cookie, owner, None, true).await?;
-    let groups = fetch_json(
+    let mut groups = fetch_json(
         client,
         &format!("{origin}/api/user/self/groups"),
         Some(cookie),
@@ -45,6 +45,8 @@ pub(super) async fn load_catalog(
     )
     .await
     .and_then(|v| parse_user_groups(&v))?;
+    // A malformed group must not poison the healthy groups, or alias one of them.
+    groups.retain(|g| check_wire_group(&g.id).is_ok());
     let (terminal, images) = partition_model_catalog(&names);
     let platform = account_profiles(snapshot, cached, owner, &terminal);
     let mut membership: HashMap<String, Vec<String>> = HashMap::new();

@@ -360,6 +360,20 @@ export function useYuanhengDiagnostics(enabled = true) {
   });
 }
 
+/** Passive only: show confirmed failures for this account's latest check, not just saved settings. */
+export function useToolIssues() {
+  const query = useYuanhengDiagnostics(false);
+  if (
+    query.isError ||
+    !query.data ||
+    Date.now() - query.dataUpdatedAt > 15 * 60_000
+  )
+    return [];
+  return query.data.checks
+    .filter((c) => c.status === "error" && c.id.startsWith("tool_credential:"))
+    .map((c) => c.id.slice("tool_credential:".length));
+}
+
 export function useRepairYuanheng() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -472,7 +486,7 @@ export function useConfigureYuanhengTools() {
           queryKey: yuanhengKeys.claudeDesktopMode,
         }),
         queryClient.invalidateQueries({ queryKey: yuanhengKeys.tools }),
-        queryClient.invalidateQueries({ queryKey: yuanhengKeys.diagnostics }),
+        queryClient.resetQueries({ queryKey: yuanhengKeys.diagnostics }),
         queryClient.invalidateQueries({
           queryKey: yuanhengKeys.codexAccountMode,
         }),

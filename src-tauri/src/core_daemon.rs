@@ -132,6 +132,10 @@ impl CoreInfo {
 #[serde(rename_all = "camelCase")]
 struct CoreRuntimeRecord {
     pid: u32,
+    // PID alone is not an identity across Windows restarts.
+    #[cfg(windows)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    process_birth: Option<u64>,
     address: String,
     port: u16,
     binary_id: String,
@@ -169,6 +173,20 @@ impl CoreSupervisor {
         db: &Database,
         source: &Path,
     ) -> Result<CoreInfo, String> {
+        self.start_if_needed(db, source, true).await
+    }
+
+    pub(crate) async fn recover_if_stopped(&self, db: &Database) -> Result<CoreInfo, String> {
+        self.start_if_needed(db, &resolve_bundled_core_path()?, false)
+            .await
+    }
+
+    async fn start_if_needed(
+        &self,
+        db: &Database,
+        source: &Path,
+        allow_upgrade: bool,
+    ) -> Result<CoreInfo, String> {
         static START_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
         let _guard = START_LOCK
             .get_or_init(|| tokio::sync::Mutex::new(()))
@@ -184,6 +202,9 @@ impl CoreSupervisor {
         // the read-only info request is retried, before any lifecycle mutation.
         let probe = info_probe::query(&self.config_dir, &token, &config, true).await;
         if let Ok(info) = probe {
+            if !allow_upgrade {
+                return Ok(info);
+            }
             let installed = install_versioned_core(&self.config_dir, source)?;
             if info.protocol_version != CORE_PROTOCOL_VERSION {
                 if info.status.active_connections > 0 {
@@ -218,9 +239,25 @@ impl CoreSupervisor {
         }
 
         let probe_error = probe.unwrap_err();
-        recovery::require_stopped(&self.config_dir, &config)
-            .await
-            .map_err(|reason| format!("{probe_error}；保留现有 Core，暂不恢复：{reason}"))?;
+        if let Err(reason) = recovery::require_stopped(&self.config_dir, &config).await {
+            // A slow service can become ready during the independent process/port checks.
+            // Never restart, change ports or infer ownership just from an HTTP response.
+            if (reason.contains("state=alive") || reason.contains("state=unknown"))
+                && !probe_error.contains("stage=http")
+                && !probe_error.contains("stage=decode")
+                && (probe_error.contains("kind=connect") || probe_error.contains("kind=timeout"))
+            {
+                if let Ok(info) = self.query_info(&token, &config).await {
+                    if self.verified_runtime(&info) {
+                        return Ok(info);
+                    }
+                }
+            }
+            let code = recovery::failure_code(&probe_error, &reason);
+            return Err(format!(
+                "[{code}] {probe_error}；保留现有 Core，暂不恢复：{reason}"
+            ));
+        }
         log::warn!("[Core] 状态探测失败，确认进程与端口均已退出后恢复：{probe_error}");
         let installed = install_versioned_core(&self.config_dir, source)?;
         activate_core_version(&self.config_dir, &installed.path)?;
@@ -665,6 +702,12 @@ impl CoreSupervisor {
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
         Err(format!("等待 YuanHeng Core 启动超时: {last_error}"))
+    }
+
+    pub(crate) fn verified_runtime(&self, info: &CoreInfo) -> bool {
+        info.pid != 0
+            && info.protocol_version == CORE_PROTOCOL_VERSION
+            && self.detached_ready(info, info.pid)
     }
 
     fn detached_ready(&self, info: &CoreInfo, pid: u32) -> bool {
@@ -1228,6 +1271,8 @@ fn write_runtime_record(
 ) -> Result<(), String> {
     let record = CoreRuntimeRecord {
         pid: std::process::id(),
+        #[cfg(windows)]
+        process_birth: recovery::process_birth(std::process::id()),
         address: info.address.clone(),
         port: info.port,
         binary_id: binary_id.to_string(),
@@ -1843,7 +1888,12 @@ mod tests {
         use axum::{http::StatusCode, response::IntoResponse, routing::get, Router};
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        for (failure, expected) in [(0, "status=500"), (1, "kind=decode"), (2, "kind=timeout")] {
+        for (failure, expected) in [
+            (0, "status=500"),
+            (1, "kind=decode"),
+            (2, "kind=timeout"),
+            (3, "CORE_PORT_MISMATCH"),
+        ] {
             let calls = std::sync::Arc::new(AtomicUsize::new(0));
             let seen = calls.clone();
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1857,6 +1907,7 @@ mod tests {
                             0 => (StatusCode::INTERNAL_SERVER_ERROR, "private-probe-body")
                                 .into_response(),
                             1 => (StatusCode::OK, "{private-probe-body").into_response(),
+                            3 => (StatusCode::NOT_FOUND, "private-probe-body").into_response(),
                             _ => {
                                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                                 (StatusCode::OK, "{}").into_response()

@@ -4,6 +4,13 @@ import { MEDIA_KO } from "./mediaStudioTranslations";
 import { COMMERCE_KO } from "./accioCommerceTranslations";
 import { BROWSER_LOGIN_KO } from "./browserLoginTranslations";
 export const DESKTOP_KO: Record<string, string> = {
+  需要修复: "복구 필요",
+  "正在读取可用分组…": "그룹 불러오는 중…",
+  "没有可用的声音模型分组，请联系管理员核对权限":
+    "음성 모델 그룹이 없습니다. 관리자에게 권한을 확인하세요",
+  "Claude Code 是命令行工具，与 Claude Desktop 分开检测。":
+    "Claude Code는 Claude Desktop과 별도로 감지되는 CLI입니다.",
+  "检测失败，请重试": "감지 실패. 다시 시도하세요",
   余额暂未同步: "잔액이 아직 동기화되지 않음",
   ...COMMERCE_KO,
   恢复统一令牌: "공용 토큰 복구",

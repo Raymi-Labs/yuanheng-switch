@@ -4,6 +4,13 @@ import { MEDIA_ZH_TW } from "./mediaStudioTranslations";
 import { COMMERCE_ZH_TW } from "./accioCommerceTranslations";
 import { BROWSER_LOGIN_ZH_TW } from "./browserLoginTranslations";
 export const DESKTOP_ZH_TW: Record<string, string> = {
+  需要修复: "需要修復",
+  "正在读取可用分组…": "正在讀取可用群組…",
+  "没有可用的声音模型分组，请联系管理员核对权限":
+    "沒有可用的聲音模型群組，請聯絡管理員核對權限",
+  "Claude Code 是命令行工具，与 Claude Desktop 分开检测。":
+    "Claude Code 是命令列工具，與 Claude Desktop 分開偵測。",
+  "检测失败，请重试": "偵測失敗，請重試",
   余额暂未同步: "餘額尚未同步",
   ...COMMERCE_ZH_TW,
   恢复统一令牌: "還原統一權杖",

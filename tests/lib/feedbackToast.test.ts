@@ -141,3 +141,21 @@ describe("feedback toast adapter", () => {
     }
   });
 });
+
+it("captures the failing feature and keeps a separate report action on recovery", () => {
+  updateFeedbackContext({
+    userId: "viewer",
+    view: "voiceClone",
+    tool: "hermes",
+  });
+  toast.error("[VOICE_CREDENTIAL] 请先配置声音服务");
+  const entry = getFeedbackErrors()[0];
+  expect(entry.source).toBe("voice.missing");
+  expect(entry.context).toEqual({ view: "voiceClone", tool: "voiceClone" });
+  const [, options] = sonner.error.mock.calls.at(-1) as unknown as [
+    string,
+    { action: { label: string }; cancel: { label: string } },
+  ];
+  expect(options.action.label).toBe("配置声音服务");
+  expect(options.cancel.label).toBe("反馈此问题");
+});

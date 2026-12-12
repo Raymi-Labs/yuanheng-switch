@@ -3326,6 +3326,41 @@ impl ProxyService {
 
     // ==================== 原有方法 ====================
 
+    pub(crate) async fn recover_desktop_core(&self) -> Result<(), String> {
+        if !self.uses_managed_core() {
+            return Err("[CORE_UNCONFIRMED] 当前不是独立 Core 模式".into());
+        }
+        let _guard = self
+            .core_maintenance
+            .try_lock()
+            .map_err(|_| "[CORE_STARTING] 本地服务正在检查，请稍后重试")?;
+        let supervisor = self.core_supervisor();
+        // Unlike a fresh proxy toggle, recovery never writes the global enable flag.
+        // The supervisor owns the startup lock and the no-active-replacement checks.
+        let expected = self
+            .db
+            .get_proxy_config()
+            .await
+            .map_err(|e| e.to_string())?;
+        let info = match supervisor.status(&self.db).await {
+            Ok(info) => info,
+            Err(_) => supervisor.recover_if_stopped(&self.db).await?,
+        };
+        if !supervisor.verified_runtime(&info)
+            || (expected.listen_port != 0 && expected.listen_port != info.status.port)
+        {
+            return Err("[CORE_UNCONFIRMED] 本地服务版本、进程或端口未匹配".into());
+        }
+        let checked = supervisor.status(&self.db).await?;
+        if checked.pid != info.pid
+            || checked.status.port != info.status.port
+            || !supervisor.verified_runtime(&checked)
+        {
+            return Err("[CORE_UNCONFIRMED] 本地服务复查未通过".into());
+        }
+        Ok(())
+    }
+
     /// Keep real Core version/capabilities distinct from the GUI's version.
     pub(crate) async fn core_support_info(&self) -> Result<crate::core_daemon::CoreInfo, String> {
         if !self.uses_managed_core() {

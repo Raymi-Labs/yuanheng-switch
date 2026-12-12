@@ -97,7 +97,10 @@ export function ProxyTabContent({
           value="proxy"
           className="rounded-xl glass-card overflow-hidden"
         >
-          <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
+          <AccordionTrigger
+            data-recovery-panel="routes"
+            className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50"
+          >
             <div className="flex items-center gap-3">
               <Server className="h-5 w-5 text-green-500" />
               <div className="text-left">
@@ -244,7 +247,10 @@ export function ProxyTabContent({
           value="globalProxy"
           className="rounded-xl glass-card overflow-hidden"
         >
-          <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
+          <AccordionTrigger
+            data-recovery-panel="proxy"
+            className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50"
+          >
             <div className="flex items-center gap-3">
               <Globe className="h-5 w-5 text-cyan-500" />
               <div className="text-left">

@@ -488,14 +488,36 @@ export const settingsApi = {
               tools,
               wslShellByTool,
             );
-            if (
-              tools.some((tool) => {
-                const detected = versions.find((item) => item.name === tool);
-                return !detected?.version || detected.installed_but_broken;
-              })
-            ) {
+            const failed = tools.find((tool) => {
+              const detected = versions.find((item) => item.name === tool);
+              return !detected?.version || detected.installed_but_broken;
+            });
+            if (failed) {
+              const detected = versions.find((item) => item.name === failed);
+              // A desktop bundle is not evidence that the CLI can run.
+              const desktopOnly =
+                failed === "claude" &&
+                detected?.env_type === "windows" &&
+                !detected.installed_but_broken &&
+                (
+                  await settingsApi
+                    .getInstalledToolVersions(["claude-desktop"])
+                    .catch(() => [])
+                ).some(
+                  (item) =>
+                    item.name === "claude-desktop" &&
+                    !!item.version &&
+                    !item.installed_but_broken,
+                );
+              const code = desktopOnly
+                ? "TOOL_DESKTOP_ONLY"
+                : detected?.installed_but_broken
+                  ? "TOOL_BROKEN"
+                  : detected?.env_type === "wsl"
+                    ? "TOOL_WSL"
+                    : "TOOL_MISSING";
               throw new Error(
-                "安装命令已结束，但工具尚无法运行。请检查运行环境或重启客户端后重新检测，不要重复安装。",
+                `[${code}] ${failed} 安装命令已结束，但工具尚无法运行。请在同一环境中重新检测，不要重复安装。`,
               );
             }
           }

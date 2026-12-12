@@ -41,6 +41,7 @@ import { toolInstallLabel } from "./toolInstallFeedback";
 import { useToolLifecycleState } from "@/lib/toolLifecycleState";
 
 interface FocusToolCardProps {
+  issues?: string[];
   switcher: ModelSwitchCenterState;
   focusApp?: YuanhengToolId;
   availableTools?: YuanhengToolId[];
@@ -211,6 +212,7 @@ function FocusToolStateCard({
  * 复用工作台状态处理配置、推理等级、检测与启动。
  */
 export function FocusToolCard({
+  issues = [],
   switcher,
   focusApp,
   availableTools,
@@ -402,6 +404,7 @@ export function FocusToolCard({
   const launchDirectoryPending = launchDirectoryPendingApps.has(app);
   const configured = usesOfficialCodexAccount || Boolean(status?.configured);
   const restartRequired = restartRequiredApps.has(app);
+  const issue = !usesOfficialCodexAccount && issues.includes(app);
 
   return (
     <section className={focusCardShell}>
@@ -411,11 +414,17 @@ export function FocusToolCard({
         {toolPicker ? (
           <div className="min-w-0 flex-1 basis-40">
             {toolPicker}
-            {configured && (
-              <span className="mt-1.5 inline-flex items-center gap-1 text-[10px] text-emerald-300">
-                <CheckCircle2 className="h-3 w-3" />
-                {dt("已配置")}
+            {issue ? (
+              <span className="mt-1.5 inline-flex text-xs font-medium text-amber-200">
+                {dt("需要修复")}
               </span>
+            ) : (
+              configured && (
+                <span className="mt-1.5 inline-flex items-center gap-1 text-[10px] text-emerald-300">
+                  <CheckCircle2 className="h-3 w-3" />
+                  {dt("已配置")}
+                </span>
+              )
             )}
           </div>
         ) : (

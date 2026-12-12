@@ -1580,6 +1580,7 @@ pub fn run() {
             commands::get_auto_launch_status,
             // Proxy server management
             commands::start_proxy_server,
+            commands::recover_desktop_core,
             commands::stop_proxy_server,
             commands::stop_proxy_with_restore,
             commands::get_proxy_takeover_status,
@@ -1682,6 +1683,7 @@ pub fn run() {
             commands::get_yuanheng_connection,
             commands::get_yuanheng_platform_usage,
             commands::restore_yuanheng_keychain_access,
+            commands::check_desktop_catalog,
             commands::generate_yuanheng_voice_clone,
             commands::prepare_accio_commerce,
             commands::check_accio_commerce,
