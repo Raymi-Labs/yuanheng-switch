@@ -56,6 +56,22 @@ impl Database {
         Ok(())
     }
 
+    /// A background metadata read cannot overwrite a newer refresh or account switch.
+    pub(crate) fn replace_setting_if_current(
+        &self,
+        key: &str,
+        expected: &str,
+        next: &str,
+    ) -> Result<bool, AppError> {
+        let conn = lock_conn!(self.conn);
+        conn.execute(
+            "UPDATE settings SET value=?3 WHERE key=?1 AND value=?2",
+            params![key, expected, next],
+        )
+        .map(|n| n == 1)
+        .map_err(|e| AppError::Database(e.to_string()))
+    }
+
     /// Commit related non-secret settings together, including deletions.
     pub(crate) fn set_settings_atomically(
         &self,

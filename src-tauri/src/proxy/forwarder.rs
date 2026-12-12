@@ -1390,6 +1390,17 @@ impl RequestForwarder {
         extensions: &Extensions,
         adapter: &dyn ProviderAdapter,
     ) -> Result<(ProxyResponse, Option<String>, Option<String>, bool, bool), ProxyError> {
+        // Validate each actual managed desktop attempt, including a fallback,
+        // before any upstream call. InvalidRequest releases its permit neutrally.
+        if matches!(self.provider_namespace, Some("chatgpt-desktop" | "codex"))
+            && matches!(
+                endpoint.split('?').next(),
+                Some("/responses" | "/responses/compact")
+            )
+        {
+            crate::model_reasoning::validate_desktop_effort(provider, body)
+                .map_err(|m| ProxyError::InvalidRequest(m.into()))?;
+        }
         if matches!(app_type, AppType::Codex) {
             crate::services::desktop_service_tiers::validate(
                 provider,

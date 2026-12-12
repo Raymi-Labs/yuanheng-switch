@@ -1641,33 +1641,9 @@ pub(crate) fn refresh_managed_reasoning_catalog(
     if original == catalog {
         return Ok(None);
     }
-    let config = config_text
-        .parse::<DocumentMut>()
-        .map_err(|_| AppError::Message("模型配置无法解析，原配置已保留".into()))?;
-    if let (Some(model), Some(effort)) = (
-        config.get("model").and_then(|item| item.as_str()),
-        config
-            .get("model_reasoning_effort")
-            .and_then(|item| item.as_str()),
-    ) {
-        if let Some(entry) = catalog["models"]
-            .as_array()
-            .and_then(|rows| rows.iter().find(|row| row["slug"].as_str() == Some(model)))
-        {
-            if !entry["supported_reasoning_levels"]
-                .as_array()
-                .is_some_and(|levels| {
-                    levels
-                        .iter()
-                        .any(|level| level["effort"].as_str() == Some(effort))
-                })
-            {
-                return Err(AppError::Message(
-                    "当前推理选择与新目录不一致，请重新选择档位；原配置已保留".into(),
-                ));
-            }
-        }
-    }
+    // A stale explicit choice belongs to the user; keep it in TOML. It must
+    // not freeze the catalog for every model. The managed proxy can reject an
+    // incompatible historical choice without replay or changing cost.
     let filename = versioned_catalog_filename(base_filename, &catalog);
     let next_path = get_codex_named_model_catalog_path(&filename);
     if fs::symlink_metadata(&next_path).is_ok_and(|meta| meta.file_type().is_symlink()) {
