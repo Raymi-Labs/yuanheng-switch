@@ -1,4 +1,5 @@
 {
+  "restoreAutomaticReasoning": "Restore automatic reasoning (usage may increase)",
   "mcode": {
     "entry": "Try the new version",
     "badge": "New Generation",

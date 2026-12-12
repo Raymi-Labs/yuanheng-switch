@@ -1212,8 +1212,10 @@ pub fn run() {
                 let catalog_app = app_handle.clone();
                 tauri::async_runtime::spawn(async move {
                     loop {
-                        if commands::refresh_managed_reasoning_evidence(&catalog_app.state::<AppState>()).await.is_err(){
-                            log::warn!("托管推理目录未能刷新，保留现有配置");
+                        match commands::refresh_managed_reasoning_evidence(&catalog_app.state::<AppState>()).await {
+                            Ok(true) => { let _ = catalog_app.emit("yuanheng-reasoning-updated", ()); }
+                            Ok(false) => {}
+                            Err(_) => log::warn!("托管推理目录未能刷新或写入，请重新同步"),
                         }
                         tokio::time::sleep(std::time::Duration::from_secs(6*60*60)).await;
                     }

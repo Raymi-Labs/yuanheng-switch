@@ -183,6 +183,36 @@ describe("FocusToolCard", () => {
     expect(screen.getByText("最近启动：UltraFast ×6")).toBeVisible();
     query.mockRestore();
   });
+  it("uses the selected group and offers explicit recovery for an obsolete desktop choice", () => {
+    const switcher = createSwitcher("ready");
+    const model = "future-fixture";
+    switcher.rows = ["chatgpt-desktop"];
+    switcher.runnableRows = ["chatgpt-desktop"];
+    switcher.installedApps = new Set(["chatgpt-desktop"]);
+    switcher.models = { "chatgpt-desktop": model };
+    switcher.groups = { "chatgpt-desktop": "vip" };
+    switcher.reasoning = { "chatgpt-desktop": "none" };
+    switcher.connection!.models = [model];
+    switcher.connection!.reasoningLevels = { [model]: [] };
+    switcher.connection!.groupReasoningProfiles = {
+      vip: {
+        [model]: { supportedLevels: ["low", "ultra"], defaultLevel: "low" },
+      },
+    };
+    render(<FocusToolCard switcher={switcher} onOpenTools={vi.fn()} />);
+    fireEvent.click(screen.getByRole("combobox", { name: /推理等级/ }));
+    expect(screen.getByRole("option", { name: "极限" })).toBeVisible();
+    expect(switcher.applyReasoning).not.toHaveBeenCalled();
+    fireEvent.click(
+      screen.getByRole("option", {
+        name: /恢复自动|Restore automatic|restoreAutomaticReasoning/,
+      }),
+    );
+    expect(switcher.applyReasoning).toHaveBeenCalledWith(
+      "chatgpt-desktop",
+      "auto",
+    );
+  });
   it.each([
     "claude",
     "gemini",

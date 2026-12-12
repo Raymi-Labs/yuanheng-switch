@@ -1,0 +1,22 @@
+{
+  "en": [
+    "Unsupported reasoning level. Refresh the model list and choose another level. No request was sent upstream.",
+    "This route does not support none. Choose another reasoning level. No request was sent upstream."
+  ],
+  "zh-CN": [
+    "当前线路不支持所选推理档位。请刷新模型目录并重新选择；未向上游发送请求。",
+    "当前线路不支持此模型的 none 档位。请重新选择推理档位；未向上游发送请求。"
+  ],
+  "zh-TW": [
+    "目前線路不支援選取的推理等級。請重新整理模型清單後再選擇；未向上游傳送請求。",
+    "目前線路不支援 none。請重新選擇推理等級；未向上游傳送請求。"
+  ],
+  "ja": [
+    "選択した推論レベルはサポートされていません。モデル一覧を更新し、選び直してください。リクエストは送信されていません。",
+    "この経路では none は使えません。推論レベルを選び直してください。リクエストは送信されていません。"
+  ],
+  "ko": [
+    "선택한 추론 수준을 지원하지 않습니다. 모델 목록을 새로 고치고 다시 선택하세요. 요청을 전송하지 않았습니다.",
+    "이 경로는 none을 지원하지 않습니다. 추론 수준을 다시 선택하세요. 요청을 전송하지 않았습니다."
+  ]
+}

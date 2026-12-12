@@ -367,6 +367,14 @@ function App() {
     },
   );
 
+  useTauriEvent<null | undefined>("yuanheng-reasoning-updated", async () => {
+    await Promise.all(
+      ["connection", "tools"].map((key) =>
+        queryClient.invalidateQueries({ queryKey: ["yuanheng", key] }),
+      ),
+    );
+  });
+
   useTauriEvent<null | undefined>("yuanheng-topup-closed", async () => {
     await queryClient.invalidateQueries({
       queryKey: ["yuanheng", "connection"],

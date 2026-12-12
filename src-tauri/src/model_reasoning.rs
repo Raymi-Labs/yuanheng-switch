@@ -151,7 +151,7 @@ pub(crate) fn managed_wire_levels<'a>(
         ))
     })?;
     if row["reasoningProfileSource"].as_str() != Some(PLATFORM_SOURCE) {
-        return None;
+        return row["yuanhengWireLevels"].as_array();
     }
     row["supportedReasoningLevels"].as_array()
 }
@@ -174,11 +174,23 @@ pub(crate) fn validate_desktop_effort(
     if levels.iter().any(|l| l.as_str() == Some(effort)) {
         return Ok(());
     }
-    Err(if effort == "none" {
-        "当前线路不支持此模型的 none 档位。请重新选择推理档位；未向上游发送请求。"
-    } else {
-        "当前线路不支持所选推理档位。请刷新模型目录并重新选择；未向上游发送请求。"
-    })
+    let language = crate::settings::get_settings().language;
+    Err(unsupported_effort_message(
+        language.as_deref(),
+        effort == "none",
+    ))
+}
+
+fn unsupported_effort_message(language: Option<&str>, none: bool) -> &'static str {
+    // The standalone HTTP proxy runs without a WebView or an i18next instance.
+    static MESSAGES: std::sync::OnceLock<HashMap<String, [String; 2]>> = std::sync::OnceLock::new();
+    let translations = MESSAGES.get_or_init(|| {
+        serde_json::from_str(include_str!("../../src/data/agent-reasoning-errors.json"))
+            .expect("validated proxy translations")
+    });
+    &translations
+        .get(language.unwrap_or("en"))
+        .unwrap_or(&translations["en"])[usize::from(none)]
 }
 
 pub fn apply_managed_reasoning_profile(entry: &mut Value) {

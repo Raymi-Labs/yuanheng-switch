@@ -4,6 +4,8 @@ Codex 配置与 MCP 同步自动移除服务顶层无效 `type` 字段；HTTP �
 
 账号模型的[平台推理档位](../.agents/notes/implemented/feature/2026-11-18-platform-reasoning-profiles.md)同时用于工作台、配置校验和受托管的原生目录。缺少平台声明时使用[精确官方资料](../.agents/notes/implemented/bug-fix/2026-11-19-exact-reasoning-evidence.md)，不从型号前缀、渠道或分组推测；明确撤销不会被离线默认覆盖。
 
+分组档位修复（2026-12-12）：[手动及定时刷新](../src-tauri/src/commands/yuanheng/reasoning_refresh.rs)读取同账号、同站点的 `group` + `include=reasoning_profiles`，包括自动组；[工作台及工具配置](../src/lib/agentReasoning.ts)、后端预检、托管目录和[代理校验](../src-tauri/src/model_reasoning.rs)使用所选组。旧手工菜单不覆盖，受托管的显式请求仍按平台证据校验。当前桌面或终端配置与平台档位冲突时，从推理等级选择「恢复自动」或合法档位；不自动重发。后台有变化后发 `yuanheng-reasoning-updated` 更新客户端视图，不强制重启外部应用。
+
 移动大型模型目录：[Models](../mobile/src/Models.tsx)在全量搜索/筛选/排序后按24项显示；[mobile_api](../mobile/src-tauri/src/lib.rs)仅pricing操作调用[有界流式读取](../mobile/src-tauri/src/pricing.rs)，跳过无用元数据但不丢弃尾部模型，保留账号epoch检查及其他API限制。64MiB网络、8MiB保留数据预算与节点/深度保护；合成浏览器与原生测试不代表APK真机验收，见[决定](../.agents/notes/implemented/bug-fix/2026-11-12-mobile-pricing-stream.md)。
 
 CLI付费启动的空快照修复：[身份检查与单模型刷新](../src-tauri/src/services/codex_launch_speed.rs) → [配置切换锁内写入共享DB与CLI目录](../src-tauri/src/commands/yuanheng/service_tiers.rs) → 票据/桥接/Core原有校验。不会在实时查询前被旧空记录拦截；超时及并发账号/组/模型变化拒发，已配置工具不为付费启动重配全目录。见[失败场景与验证](../.agents/notes/implemented/bug-fix/2026-11-09-cli-empty-tier-snapshot.md)。
@@ -327,7 +329,7 @@ Codex 升级身份保留：[配置投影](../src-tauri/src/codex_history_routes.
 
 `model_reasoning::managed_reasoning_profile` 为元衡托管模型提供确定档位，不读取其他应用缓存；明确补齐 gpt-6.1-sol 的 max/ultra，未知型号不按 GPT 前缀开放 Ultra。工作台、配置校验、Codex 目录及相关工具投影复用该规则；自定义供应商仍沿用显式声明和原缓存策略。旧托管条目未标记来源的显式档位保留，不能把用户声明误判成旧默认。
 
-`sync_yuanheng_reasoning_catalogs` 在启动及账号刷新后运行，使用既有模式锁与工具配置锁，只处理当前账号拥有、当前使用且仍指向本机元衡路由的 CLI/Desktop 目录。保留 auth、模型、强度、上下文及其他 TOML；新目录按内容生成文件名，读回校验后换指针。跨端失败恢复已提交配置与记录；检测到外部变更不覆盖。非法目录、符号链接及不兼容的已选强度保留原配置，继续使用现有诊断/重新同步入口。没有推理请求、强杀外部应用或提高默认强度。
+`sync_yuanheng_reasoning_catalogs` 在启动及账号刷新后运行，使用既有模式锁与工具配置锁，只处理当前账号拥有、当前使用且仍指向本机元衡路由的 CLI/Desktop 目录。保留 auth、模型、强度、上下文及其他 TOML；新目录按内容生成文件名，读回校验后换指针。跨端失败恢复已提交配置与记录；检测到外部变更不覆盖。非法目录、符号链接保留原配置；不兼容的已选强度不会阻塞目录刷新，保留到用户主动重选。没有推理请求、强杀外部应用或提高默认强度。
 
 范围：本地客户端修复；平台能力下发、真实上游 Ultra 执行与 Windows 真机均未作为已验收。既有 Codex 会话可能需重开。见[决策与验证](../.agents/notes/implemented/bug-fix/2026-11-16-managed-reasoning-catalog.md)。
 

@@ -1,5 +1,5 @@
 import { ClaudeDesktopModeSwitch } from "./ClaudeDesktopModeSwitch";
-import { toolReasoningLevels } from "@/lib/agentReasoning";
+import { reasoningForGroup, toolReasoningLevels } from "@/lib/agentReasoning";
 import { useCodexLaunchSpeed } from "./useCodexLaunchSpeed";
 import { ToolInstallProgress } from "./ToolInstallProgress";
 import { useEffect, useState, type ReactNode } from "react";
@@ -369,10 +369,10 @@ export function FocusToolCard({
   const supportedReasoning = toolReasoningLevels(
     app,
     current ?? undefined,
-    current ? connection?.reasoningLevels[current] : [],
+    current ? reasoningForGroup(connection, current, currentGroup).levels : [],
   );
   const defaultReasoning = current
-    ? connection?.reasoningDefaults?.[current]
+    ? reasoningForGroup(connection, current, currentGroup).defaultLevel
     : undefined;
   const showReasoning = true;
   const selectedReasoning = currentReasoning;
@@ -656,6 +656,7 @@ export function FocusToolCard({
                         level,
                         defaultReasoning,
                         supportedReasoning,
+                        retired,
                       ),
                     }))}
                     disabled={
