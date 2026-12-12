@@ -29,7 +29,7 @@ pub(super) fn configure(
         return Err("Accio 主模型桥接目前只完成 macOS 适配，当前平台尚未验收".into());
     }
     let connection = read_cached_status(state)?;
-    let owner = connection.user_id.ok_or("请先连接元衡账号")?;
+    let owner = connection.user_id.clone().ok_or("请先连接元衡账号")?;
     let profile = Profile {
         owner,
         model: model.into(),
@@ -43,7 +43,7 @@ pub(super) fn configure(
             models,
             group,
             reasoning,
-            &connection.platform_reasoning_profiles,
+            connection.profiles_for_group(Some(group)),
         )?,
         capability: accio_work::new_capability(),
         active: false,

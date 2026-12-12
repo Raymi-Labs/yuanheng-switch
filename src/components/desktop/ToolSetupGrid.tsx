@@ -1,7 +1,9 @@
+import i18n from "@/i18n";
 import { ClaudeDesktopModeSwitch } from "./ClaudeDesktopModeSwitch";
 import { useClaudeDesktopMode } from "./useClaudeDesktopMode";
 import {
   reasoningForSelection,
+  reasoningForGroup,
   toolReasoningLevels,
 } from "@/lib/agentReasoning";
 import { ToolInstallProgress } from "./ToolInstallProgress";
@@ -143,12 +145,15 @@ export const reasoningLabel = (
   level: YuanhengReasoningLevel,
   defaultLevel?: YuanhengReasoningLevel,
   supported?: YuanhengReasoningLevel[],
+  retired = false,
 ) =>
-  level === "auto" &&
-  defaultLevel &&
-  (!supported || supported.includes(defaultLevel))
-    ? dt("自动（默认：{{v0}}）", { v0: dt(REASONING_LABELS[defaultLevel]) })
-    : dt(REASONING_LABELS[level]);
+  retired && level === "auto"
+    ? i18n.t("restoreAutomaticReasoning")
+    : level === "auto" &&
+        defaultLevel &&
+        (!supported || supported.includes(defaultLevel))
+      ? dt("自动（默认：{{v0}}）", { v0: dt(REASONING_LABELS[defaultLevel]) })
+      : dt(REASONING_LABELS[level]);
 
 interface ToolSetupGridProps {
   activeApp?: YuanhengToolId;
@@ -286,10 +291,18 @@ function ToolSetupGridContent({
 
   const compatibleModels = () => yuanhengTerminalModels(connection);
 
-  const selectedReasoningFor = (app: YuanhengToolId, model?: string | null) => {
+  const selectedReasoningFor = (
+    app: YuanhengToolId,
+    model?: string | null,
+    group = groups[app],
+  ) => {
     const selected = reasoning[app] ?? "auto";
     const supported = model
-      ? toolReasoningLevels(app, model, connection?.reasoningLevels[model])
+      ? toolReasoningLevels(
+          app,
+          model,
+          reasoningForGroup(connection, model, group).levels,
+        )
       : [];
     const status = statusMap.get(app);
     return reasoningForSelection(
@@ -313,7 +326,7 @@ function ToolSetupGridContent({
         throw new Error(dt("{{v0}} 没有可用模型", { v0: toolLabel(app) }));
       const group = groupOverrides[app] ?? groups[app];
       if (!group) throw new Error(dt("请先选择令牌分组，再配置或启动。"));
-      const selectedReasoning = selectedReasoningFor(app, model);
+      const selectedReasoning = selectedReasoningFor(app, model, group);
       const key = [app, model, group ?? "", selectedReasoning].join("\u0000");
       if (checked.has(key)) continue;
       checked.add(key);
@@ -414,7 +427,7 @@ function ToolSetupGridContent({
     if (!beginAction()) return;
     const previousModel = models.codex;
     const previousGroup = groups.codex;
-    const selectedReasoning = selectedReasoningFor("codex", model);
+    const selectedReasoning = selectedReasoningFor("codex", model, group);
     setModels((current) => ({ ...current, codex: model }));
     setGroups((current) => {
       const next = { ...current };
@@ -860,11 +873,13 @@ function ToolSetupGridContent({
             ? toolReasoningLevels(
                 app,
                 selectedModel,
-                connection?.reasoningLevels[selectedModel],
+                reasoningForGroup(connection, selectedModel, selectedGroup)
+                  .levels,
               )
             : [];
           const defaultReasoning = selectedModel
-            ? connection?.reasoningDefaults?.[selectedModel]
+            ? reasoningForGroup(connection, selectedModel, selectedGroup)
+                .defaultLevel
             : undefined;
           const reasoningOptions: YuanhengReasoningLevel[] = [
             "auto",
@@ -1180,7 +1195,7 @@ function ToolSetupGridContent({
                         const supported = toolReasoningLevels(
                           app,
                           model,
-                          connection.reasoningLevels[model],
+                          reasoningForGroup(connection, model, group).levels,
                         );
                         const selected = current[app] ?? "auto";
                         return selected === "auto" ||
@@ -1226,6 +1241,7 @@ function ToolSetupGridContent({
                                   level,
                                   defaultReasoning,
                                   supportedReasoning,
+                                  retired,
                                 ),
                               }))
                         }

@@ -433,8 +433,13 @@ pub(super) fn configure_reasoning(
     let models = terminal_catalog_models(model, models);
     let connection = super::read_cached_status(state)?;
     // Credential rotation can reach this path without interactive preflight.
-    super::reasoning::resolve("dsh", model, Some(reasoning), &connection.reasoning_levels)?;
-    let profiles = connection.platform_reasoning_profiles;
+    super::reasoning::resolve(
+        "dsh",
+        model,
+        Some(reasoning),
+        &connection.levels_for_group(group),
+    )?;
+    let profiles = connection.profiles_for_group(Some(group));
     let before = paths
         .iter()
         .map(|p| read(p))
@@ -469,7 +474,7 @@ pub(super) fn configure_reasoning(
             return Err("DSH 配置存在外部覆盖，原文件未更改".into());
         }
         let original = empty_document_comments(&original)?;
-        let body = profile_body_with_capabilities(&original, model, &models, &profiles)?;
+        let body = profile_body_with_capabilities(&original, model, &models, profiles)?;
         let body = if reasoning == "auto" {
             body
         } else {

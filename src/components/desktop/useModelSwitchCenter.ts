@@ -1,6 +1,7 @@
 import { useClaudeDesktopMode } from "./useClaudeDesktopMode";
 import {
   reasoningForSelection,
+  reasoningForGroup,
   toolReasoningLevels,
 } from "@/lib/agentReasoning";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -151,7 +152,13 @@ export function useModelSwitchCenter() {
   useEffect(() => {
     preflightCache.current.clear();
     setPreflightResults({});
-  }, [connection?.lastSyncedAt, connection?.userId, connection?.connected]);
+  }, [
+    connection?.lastSyncedAt,
+    connection?.userId,
+    connection?.connected,
+    connection?.groupReasoningProfiles,
+    connection?.reasoningLevels,
+  ]);
 
   useEffect(
     () =>
@@ -397,7 +404,7 @@ export function useModelSwitchCenter() {
           const supportedReasoning = toolReasoningLevels(
             app,
             selectedModel,
-            connection.reasoningLevels[selectedModel],
+            reasoningForGroup(connection, selectedModel, group).levels,
           );
           const normalizedReasoning: YuanhengReasoningLevel =
             reasoningForSelection(
@@ -542,7 +549,7 @@ export function useModelSwitchCenter() {
     const supportedReasoning = toolReasoningLevels(
       app,
       model,
-      connection?.reasoningLevels[model],
+      reasoningForGroup(connection, model, group).levels,
     );
     if (
       patch.reasoning &&
@@ -764,7 +771,11 @@ export function useModelSwitchCenter() {
           )
         : undefined;
       const supportedReasoning = model
-        ? toolReasoningLevels(app, model, connection?.reasoningLevels[model])
+        ? toolReasoningLevels(
+            app,
+            model,
+            reasoningForGroup(connection, model, group).levels,
+          )
         : [];
       const selectedReasoning = reasoning[app] ?? status?.reasoning ?? "auto";
       const normalizedReasoning: YuanhengReasoningLevel = reasoningForSelection(

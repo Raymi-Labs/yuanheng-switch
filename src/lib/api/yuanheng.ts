@@ -81,6 +81,11 @@ export interface YuanhengModelVendor {
   name: string;
 }
 
+export interface YuanhengReasoningProfile {
+  supportedLevels: YuanhengReasoningLevel[];
+  defaultLevel?: YuanhengReasoningLevel | null;
+}
+
 export interface YuanhengConnectionStatus {
   connected: boolean;
   sessionOnly?: boolean;
@@ -95,6 +100,10 @@ export interface YuanhengConnectionStatus {
   modelVendors?: Record<string, YuanhengModelVendor>;
   reasoningLevels: Record<string, YuanhengReasoningLevel[]>;
   reasoningDefaults?: Record<string, YuanhengReasoningLevel>;
+  groupReasoningProfiles?: Record<
+    string,
+    Record<string, YuanhengReasoningProfile>
+  >;
   announcement: string | null;
   lastSyncedAt: number | null;
 }

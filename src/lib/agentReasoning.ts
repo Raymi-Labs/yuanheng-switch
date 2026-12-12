@@ -1,4 +1,8 @@
-import type { YuanhengReasoningLevel, YuanhengToolId } from "./api/yuanheng";
+import type {
+  YuanhengConnectionStatus,
+  YuanhengReasoningLevel,
+  YuanhengToolId,
+} from "./api/yuanheng";
 import definitions from "@/data/agent-reasoning-controls.json";
 
 // Keep a saved choice on the same model so preflight can reject an obsolete level
@@ -33,4 +37,30 @@ export function toolReasoningLevels(
     (level) =>
       level !== "auto" && (!rule.levels || rule.levels.includes(level)),
   );
+}
+
+// Never fill an explicit denial or a missing group default from the account union.
+export function reasoningForGroup(
+  connection:
+    | Pick<
+        YuanhengConnectionStatus,
+        "reasoningLevels" | "reasoningDefaults" | "groupReasoningProfiles"
+      >
+    | undefined,
+  model: string,
+  group?: string | null,
+) {
+  const scoped = group
+    ? connection?.groupReasoningProfiles?.[group]?.[model]
+    : undefined;
+  if (scoped && Array.isArray(scoped.supportedLevels)) {
+    return {
+      levels: scoped.supportedLevels,
+      defaultLevel: scoped.defaultLevel ?? undefined,
+    };
+  }
+  return {
+    levels: connection?.reasoningLevels[model] ?? [],
+    defaultLevel: connection?.reasoningDefaults?.[model],
+  };
 }

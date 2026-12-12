@@ -254,6 +254,9 @@ pub struct YuanhengConnectionStatus {
     pub reasoning_defaults: HashMap<String, String>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub platform_reasoning_profiles: PlatformProfiles,
+    // Each entry is a complete group snapshot, including explicit empty model rows.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub group_reasoning_profiles: HashMap<String, PlatformProfiles>,
     pub announcement: Option<String>,
     pub last_synced_at: Option<i64>,
 }
@@ -447,6 +450,7 @@ impl Default for YuanhengConnectionStatus {
             reasoning_levels: HashMap::new(),
             reasoning_defaults: HashMap::new(),
             platform_reasoning_profiles: HashMap::new(),
+            group_reasoning_profiles: HashMap::new(),
             announcement: None,
             last_synced_at: None,
         }
@@ -694,30 +698,6 @@ fn parse_account(value: &Value) -> Result<YuanhengAccount, String> {
         remaining_usd: quota_to_usd(data.get("quota")),
         used_usd: quota_to_usd(data.get("used_quota")),
     })
-}
-
-fn collect_model_names(value: &Value, output: &mut BTreeSet<String>) {
-    match value {
-        Value::Array(items) => {
-            for item in items {
-                collect_model_names(item, output);
-            }
-        }
-        Value::Object(map) => {
-            for key in ["model_name", "modelName", "model"] {
-                if let Some(name) = map.get(key).and_then(Value::as_str) {
-                    let name = name.trim();
-                    if !name.is_empty() && name.len() <= 120 {
-                        output.insert(name.to_string());
-                    }
-                }
-            }
-            if let Some(data) = map.get("data") {
-                collect_model_names(data, output);
-            }
-        }
-        _ => {}
-    }
 }
 
 fn parse_user_models(value: &Value) -> Result<Vec<String>, String> {
@@ -1363,56 +1343,29 @@ async fn sync_connection(
     )
     .await
     .ok();
-    let mut model_names = BTreeSet::new();
-    if let Some(pricing) = pricing.as_ref() {
-        collect_model_names(pricing, &mut model_names);
-    }
-
-    let groups = fetch_json(
+    let cached = state
+        .db
+        .get_setting(CACHE_KEY)
+        .map_err(|e| e.to_string())?
+        .and_then(|value| serde_json::from_str::<YuanhengConnectionStatus>(&value).ok());
+    let mut status = YuanhengConnectionStatus {
+        connected: true,
+        base_url: BASE_URL.into(),
+        user_id: Some(user_id.into()),
+        account: Some(account),
+        ..Default::default()
+    };
+    reasoning_refresh::load_catalog(
+        &mut status,
+        cached.as_ref(),
         client,
-        &format!("{BASE_URL}/api/user/self/groups"),
-        Some(session_cookie),
-        Some(user_id),
+        BASE_URL,
+        session_cookie,
+        user_id,
     )
-    .await
-    .and_then(|value| parse_user_groups(&value))?;
-
-    let mut fresh_profiles = None;
-    match fetch_model_catalog_at(client, BASE_URL, session_cookie, user_id, None, true).await {
-        Ok((models, profiles)) if !models.is_empty() => {
-            fresh_profiles = profiles;
-            log::info!("已同步元衡账号全部模型: {} 个", models.len());
-            model_names = models.into_iter().collect();
-        }
-        Ok((_, profiles)) => {
-            fresh_profiles = profiles;
-            log::warn!("元衡账号模型目录为空，使用定价目录回退")
-        }
-        Err(error) => log::warn!("元衡账号模型同步失败，使用定价目录回退: {error}"),
-    }
-
-    let group_model_tasks = groups.iter().map(|group| {
-        let group_id = group.id.clone();
-        async move {
-            let models = fetch_user_models(client, session_cookie, user_id, Some(&group_id)).await;
-            (group_id, models)
-        }
-    });
-    let mut model_groups: HashMap<String, Vec<String>> = HashMap::new();
-    for (group, models) in futures::future::join_all(group_model_tasks).await {
-        let Ok(models) = models else {
-            continue;
-        };
-        for model in models {
-            model_names.insert(model.clone());
-            model_groups.entry(model).or_default().push(group.clone());
-        }
-    }
-    for groups in model_groups.values_mut() {
-        groups.sort();
-        groups.dedup();
-    }
-
+    .await?;
+    status.model_vendors =
+        model_catalog::model_vendors(pricing.as_ref(), &status.models, cached.as_ref(), user_id);
     let notice = match fetch_announcements(client).await {
         Ok(feed) => feed
             .announcements
@@ -1424,39 +1377,9 @@ async fn sync_connection(
         }
     };
 
-    let models: Vec<String> = model_names.into_iter().collect();
-    let cached = state
-        .db
-        .get_setting(CACHE_KEY)
-        .ok()
-        .flatten()
-        .and_then(|value| serde_json::from_str::<YuanhengConnectionStatus>(&value).ok());
-    let model_vendors =
-        model_catalog::model_vendors(pricing.as_ref(), &models, cached.as_ref(), user_id);
-    let (terminal_models, image_generation_models) = partition_model_catalog(&models);
-    let platform_reasoning_profiles =
-        account_profiles(fresh_profiles, cached.as_ref(), user_id, &terminal_models);
-    let (reasoning_levels, reasoning_defaults) =
-        reasoning_profiles_for_models(&terminal_models, &platform_reasoning_profiles);
-
-    Ok(YuanhengConnectionStatus {
-        connected: true,
-        session_only: false,
-        base_url: BASE_URL.to_string(),
-        user_id: Some(user_id.to_string()),
-        account: Some(account),
-        models,
-        terminal_models,
-        image_generation_models,
-        groups,
-        model_groups,
-        model_vendors,
-        reasoning_levels,
-        reasoning_defaults,
-        platform_reasoning_profiles,
-        announcement: notice,
-        last_synced_at: Some(chrono::Utc::now().timestamp()),
-    })
+    status.announcement = notice;
+    status.last_synced_at = Some(chrono::Utc::now().timestamp());
+    Ok(status)
 }
 
 #[cfg(test)]
@@ -1678,6 +1601,7 @@ fn account_profiles(
 fn normalize_cached_status(mut status: YuanhengConnectionStatus) -> YuanhengConnectionStatus {
     if status.base_url != BASE_URL {
         status.platform_reasoning_profiles.clear();
+        status.group_reasoning_profiles.clear();
     }
     status.base_url = BASE_URL.to_string();
     (status.terminal_models, status.image_generation_models) =
@@ -2696,12 +2620,51 @@ fn sync_managed_reasoning_catalogs_at(state: &AppState, owner: &str) -> Result<b
     sync_owned_catalog_profiles(state, owner, &YuanhengConnectionStatus::default())
 }
 
+fn owned_codex_catalog(text: &str, surface: CodexSurface) -> bool {
+    crate::codex_config::extract_codex_base_url(text)
+        .and_then(|base| url::Url::parse(&base).ok())
+        .is_some_and(|url| {
+            url.scheme() == "http"
+                && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
+                && url.path().trim_end_matches('/') == format!("/{}/v1", surface.route_prefix())
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+        })
+        && crate::codex_config::resolve_cc_switch_catalog_path(
+            text,
+            &crate::codex_config::get_codex_model_catalog_path(),
+        )
+        .is_some()
+}
+
+// Only surface a known conflict. A valid per-turn/user choice is not a request
+// to change the provider's saved default. Recovery uses the existing Auto action.
+fn retired_live_effort(
+    text: &str,
+    surface: CodexSurface,
+    model: &str,
+    profiles: &PlatformProfiles,
+) -> Option<String> {
+    if !owned_codex_catalog(text, surface) {
+        return None;
+    }
+    let config = text.parse::<DocumentMut>().ok()?;
+    if config.get("model")?.as_str()? != model {
+        return None;
+    }
+    let selected = crate::model_reasoning::normalize_reasoning_level(
+        config.get("model_reasoning_effort")?.as_str()?,
+    )?;
+    (!profiles.get(model)?.supported_levels.contains(&selected)).then_some(selected)
+}
+
 fn sync_owned_catalog_profiles(
     state: &AppState,
     owner: &str,
     connection: &YuanhengConnectionStatus,
 ) -> Result<bool, String> {
-    let profiles = &connection.platform_reasoning_profiles;
     let mut updates = Vec::new();
     for surface in [CodexSurface::Terminal, CodexSurface::Desktop] {
         if state
@@ -2735,26 +2698,11 @@ fn sync_owned_catalog_profiles(
         if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
             continue;
         }
-        let owned = crate::codex_config::extract_codex_base_url(&before)
-            .and_then(|base| url::Url::parse(&base).ok())
-            .is_some_and(|url| {
-                url.scheme() == "http"
-                    && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
-                    && url.path().trim_end_matches('/') == format!("/{}/v1", surface.route_prefix())
-                    && url.username().is_empty()
-                    && url.password().is_none()
-                    && url.query().is_none()
-                    && url.fragment().is_none()
-            });
-        if !owned
-            || crate::codex_config::resolve_cc_switch_catalog_path(
-                &before,
-                &crate::codex_config::get_codex_model_catalog_path(),
-            )
-            .is_none()
-        {
+        if !owned_codex_catalog(&before, surface) {
             continue;
         }
+        let group = provider_group(&provider);
+        let profiles = connection.profiles_for_group(group.as_deref());
         let mut updated = provider.clone();
         let Some(models) = updated
             .settings_config
@@ -2966,6 +2914,20 @@ fn managed_codex_catalog_entry(model: &str) -> Value {
 fn project_catalog_profile(entry: &mut Value, profiles: &PlatformProfiles) {
     let profile = entry["model"].as_str().and_then(|id| profiles.get(id));
     crate::model_reasoning::apply_platform_profile(entry, profile);
+    // Legacy/imported menu choices are not ours to overwrite. Keep the current
+    // platform constraint separately, and discard it if the declaration disappears.
+    if let Some(obj) = entry.as_object_mut() {
+        obj.remove("yuanhengWireLevels");
+        if !obj
+            .get("reasoningProfileSource")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.starts_with("yuanheng-managed-v"))
+        {
+            if let Some(p) = profile {
+                obj.insert("yuanhengWireLevels".into(), json!(p.supported_levels));
+            }
+        }
+    }
 }
 
 fn remove_managed_global_context_default(doc: &mut DocumentMut) {
@@ -3171,24 +3133,36 @@ fn write_codex_surface_config_at_origin(
             )
             .map_err(|error| error.to_string())?;
             let reasoning = provider_reasoning(&provider).unwrap_or_else(|| "auto".to_string());
-            let mut merged = if reasoning == "auto" {
-                set_codex_reasoning_field(&merged, None)?
-            } else {
-                merged
-            };
+            let mut doc = merged
+                .parse::<DocumentMut>()
+                .map_err(|error| error.to_string())?;
+            // Merging a mixed catalog into live TOML can bring back the old
+            // global `none` even after the user picked a compatible level.
+            // Never pin the replacement to every other model in the menu.
+            let inherited_conflict = doc
+                .get("model")
+                .and_then(toml_edit::Item::as_str)
+                .and_then(|id| crate::model_reasoning::managed_wire_levels(&provider, id))
+                .is_some_and(|levels| {
+                    levels
+                        .iter()
+                        .any(|v| v.as_str() == Some(reasoning.as_str()))
+                        && doc
+                            .get("model_reasoning_effort")
+                            .and_then(toml_edit::Item::as_str)
+                            .is_some_and(|old| !levels.iter().any(|v| v.as_str() == Some(old)))
+                });
+            if reasoning == "auto" || inherited_conflict {
+                doc.as_table_mut().remove("model_reasoning_effort");
+            }
             if catalog_settings
                 .pointer("/modelCatalog/models")
                 .and_then(Value::as_array)
                 .is_some_and(|models| !models.is_empty())
             {
-                // Shared snippets may carry an old global override back in.
-                let mut doc = merged
-                    .parse::<DocumentMut>()
-                    .map_err(|error| error.to_string())?;
                 remove_managed_global_context_default(&mut doc);
-                merged = doc.to_string();
             }
-
+            let merged = doc.to_string();
             crate::codex_config::write_codex_live_config_atomic(Some(&merged))
                 .map_err(|error| format!("写入 ChatGPT Desktop 独立配置失败: {error}"))?;
             log::info!("ChatGPT Desktop Live 路由已更新");
@@ -3250,7 +3224,8 @@ async fn configure_codex_surface(
     // 原始 Codex 状态，便于统一关闭元衡接管时恢复。
     remember_tool_state(state, &AppType::Codex)?;
 
-    let profiles = read_cached_status(state)?.platform_reasoning_profiles;
+    let connection = read_cached_status(state)?;
+    let profiles = connection.profiles_for_group(Some(group));
     let mut selected = managed_provider_with_profiles(
         &AppType::Codex,
         token,
@@ -3258,7 +3233,7 @@ async fn configure_codex_surface(
         available_models,
         group,
         reasoning,
-        &profiles,
+        profiles,
     )?;
     selected.settings_config["yuanhengSurface"] = json!(surface.marker());
     selected.settings_config["yuanhengLoginGuideOwner"] =
@@ -3283,7 +3258,7 @@ async fn configure_codex_surface(
         .and_then(Value::as_array_mut)
     {
         for entry in entries {
-            project_catalog_profile(entry, &profiles);
+            project_catalog_profile(entry, profiles);
         }
     }
     service_tiers::annotate(state, &mut selected, group).await?;
@@ -4088,12 +4063,35 @@ fn all_tool_statuses(
         if !status.configured || !connection.connected {
             continue;
         }
+        let surface = match status.app.as_str() {
+            "codex" => Some(CodexSurface::Terminal),
+            CHATGPT_DESKTOP_NAMESPACE => Some(CodexSurface::Desktop),
+            _ => None,
+        };
+        if let (Some(surface), Some(model)) = (surface, status.model.as_deref()) {
+            let path = match surface {
+                CodexSurface::Terminal => codex_terminal_profile_path(),
+                CodexSurface::Desktop => crate::codex_config::get_codex_config_path(),
+            };
+            if let Some(retired) = std::fs::read_to_string(path).ok().and_then(|text| {
+                retired_live_effort(
+                    &text,
+                    surface,
+                    model,
+                    connection.profiles_for_group(status.group.as_deref()),
+                )
+            }) {
+                status.reasoning = Some(retired);
+                status.needs_update = true;
+            }
+            continue;
+        }
         let Some(key) = native_profile_key(connection, &status.app) else {
             continue;
         };
         let models =
             cached_models_for_group(connection, status.group.as_deref(), status.model.clone());
-        let expected = native_profile_stamp(connection, &models);
+        let expected = native_profile_stamp(connection, status.group.as_deref(), &models);
         let saved = state
             .db
             .get_setting(&key)
@@ -4116,14 +4114,18 @@ fn native_profile_key(connection: &YuanhengConnectionStatus, app: &str) -> Optio
         connection.user_id.as_deref()?
     ))
 }
-fn native_profile_stamp(connection: &YuanhengConnectionStatus, models: &[String]) -> String {
+fn native_profile_stamp(
+    connection: &YuanhengConnectionStatus,
+    group: Option<&str>,
+    models: &[String],
+) -> String {
     use sha2::{Digest, Sha256};
     let profiles: std::collections::BTreeMap<_, _> = models
         .iter()
         .filter_map(|id| {
             Some((
                 id,
-                resolve_profile(id, &connection.platform_reasoning_profiles)?,
+                resolve_profile(id, connection.profiles_for_group(group))?,
             ))
         })
         .collect();
@@ -4410,11 +4412,12 @@ fn configure_workbuddy_reasoning(
 ) -> Result<YuanhengToolConfigureResult, String> {
     let _reasoning_guard = reasoning::configuration_lock()?;
     remember_workbuddy_state(state)?;
-    let profiles = read_cached_status(state)?.platform_reasoning_profiles;
+    let connection = read_cached_status(state)?;
+    let profiles = connection.profiles_for_group(Some(group));
     let catalog_models = terminal_catalog_models(model, available_models);
     let config = json!({
         "models":catalog_models.iter().map(|id| {
-            let mut entry=reasoning::workbuddy_model(id,model,reasoning, &profiles);
+            let mut entry=reasoning::workbuddy_model(id,model,reasoning, profiles);
             entry["apiKey"]=json!(token); entry
         }).collect::<Vec<_>>(),
         "availableModels":catalog_models
@@ -4971,12 +4974,8 @@ async fn preflight_yuanheng_tool_at(
         );
     }
 
-    let reasoning = reasoning::resolve(
-        app_name,
-        model,
-        requested_reasoning,
-        &connection.reasoning_levels,
-    );
+    let scoped_levels = connection.levels_for_group(&group);
+    let reasoning = reasoning::resolve(app_name, model, requested_reasoning, &scoped_levels);
     match reasoning {
         Ok(_) => push_preflight_check(
             &mut checks,
@@ -5105,8 +5104,7 @@ async fn preflight_yuanheng_tool_at(
         target_protocol,
         streaming_supported: true,
         tool_call: "unknown".to_string(),
-        reasoning_supported: connection
-            .reasoning_levels
+        reasoning_supported: scoped_levels
             .get(model)
             .is_some_and(|levels| !reasoning::tool_levels(app_name, model, levels).is_empty()),
         image_input: preflight_image_input(model).to_string(),
@@ -5178,7 +5176,8 @@ fn configure_tool_with_models_inner(
     reasoning: &str,
 ) -> Result<YuanhengToolConfigureResult, String> {
     remember_tool_state(state, &app)?;
-    let profiles = read_cached_status(state)?.platform_reasoning_profiles;
+    let connection = read_cached_status(state)?;
+    let profiles = connection.profiles_for_group(Some(group));
     let mut provider = managed_provider_with_profiles(
         &app,
         token,
@@ -5186,7 +5185,7 @@ fn configure_tool_with_models_inner(
         available_models,
         group,
         reasoning,
-        &profiles,
+        profiles,
     )?;
     if matches!(app, AppType::ClaudeDesktop) {
         let previous = state
@@ -6231,7 +6230,7 @@ pub async fn configure_yuanheng_tools(
                         .filter(|item| item.model.as_deref() == Some(model.as_str()))
                         .and_then(|item| item.reasoning.as_deref())
                 }),
-            &connection.reasoning_levels,
+            &connection.levels_for_group(&group),
         ) {
             Ok(reasoning) => reasoning,
             Err(error) => {
@@ -6413,6 +6412,7 @@ pub async fn configure_yuanheng_tools(
                             &key,
                             &native_profile_stamp(
                                 &connection,
+                                Some(&group),
                                 &terminal_catalog_models(&model, &group_models),
                             ),
                         )
@@ -6869,6 +6869,204 @@ mod tests {
         path
     }
 
+    #[test]
+    #[serial]
+    fn reasoning_reselect_clears_only_conflicting_inherited_mixed_catalog_effort() {
+        let (_home, state) = isolated_state();
+        let id = "gpt-6.1-sol";
+        let path = install_stale_reasoning_fixture(&state, CodexSurface::Desktop);
+        let original = std::fs::read_to_string(&path).unwrap();
+        let mut provider = managed_codex_provider_for_namespace(&state, CHATGPT_DESKTOP_NAMESPACE)
+            .unwrap()
+            .unwrap();
+        provider.settings_config["modelCatalog"]["models"] = json!([
+            {"model":id,"reasoningProfileSource":"yuanheng-managed-v2-platform","supportedReasoningLevels":["low","high"],"defaultReasoningLevel":"low"},
+            {"model":"another-model"}
+        ]);
+        save_managed_codex_provider(&state, CHATGPT_DESKTOP_NAMESPACE, &provider).unwrap();
+        for (before, after) in [("none", None), ("low", Some("low"))] {
+            crate::config::write_text_file(
+                &path,
+                &original.replace("effort = \"high\"", &format!("effort = \"{before}\"")),
+            )
+            .unwrap();
+            write_codex_surface_config_at_origin(
+                &state,
+                CodexSurface::Desktop,
+                "http://127.0.0.1:15721",
+            )
+            .unwrap();
+            let live = std::fs::read_to_string(&path).unwrap();
+            let doc = live.parse::<DocumentMut>().unwrap();
+            assert_eq!(
+                doc.get("model_reasoning_effort")
+                    .and_then(toml_edit::Item::as_str),
+                after
+            );
+            assert!(live.contains("# preserve"));
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn reasoning_recovery_is_scoped_to_this_managed_surface_and_model() {
+        let (_home, state) = isolated_state();
+        let path = install_stale_reasoning_fixture(&state, CodexSurface::Desktop);
+        let model = "gpt-6.1-sol";
+        let text = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("effort = \"high\"", "effort = \"none\"");
+        let profiles = PlatformProfiles::from([(
+            model.into(),
+            crate::model_reasoning::ReasoningProfile {
+                supported_levels: vec!["low".into()],
+                default_level: Some("low".into()),
+            },
+        )]);
+        assert_eq!(
+            retired_live_effort(&text, CodexSurface::Desktop, model, &profiles).as_deref(),
+            Some("none")
+        );
+        for other in [
+            &text.replace("127.0.0.1", "example.invalid"),
+            &text.replace("gpt-6.1-sol", "other"),
+            &text.replace("none", "low"),
+        ] {
+            assert!(retired_live_effort(other, CodexSurface::Desktop, model, &profiles).is_none());
+        }
+        assert!(retired_live_effort(&text, CodexSurface::Terminal, model, &profiles).is_none());
+        assert!(retired_live_effort(
+            &text,
+            CodexSurface::Desktop,
+            model,
+            &PlatformProfiles::new()
+        )
+        .is_none());
+        let restored = set_codex_reasoning_field(&text, None).unwrap();
+        assert!(!restored.contains("model_reasoning_effort"));
+        assert!(restored.contains("# preserve"));
+    }
+
+    #[test]
+    fn reasoning_legacy_projection_preserves_local_options_without_bypassing_platform() {
+        let id = "future-legacy";
+        let mut row = json!({"model":id,"supportedReasoningLevels":["low","high"],"defaultReasoningLevel":"high"});
+        let original = row.clone();
+        let profiles = PlatformProfiles::from([(
+            id.into(),
+            crate::model_reasoning::ReasoningProfile {
+                supported_levels: vec!["low".into(), "high".into(), "ultra".into()],
+                default_level: Some("low".into()),
+            },
+        )]);
+        project_catalog_profile(&mut row, &profiles);
+        let mut provider = Provider::with_id(
+            MANAGED_PROVIDER_ID.into(),
+            "test".into(),
+            json!({"modelCatalog":{"models":[row]}}),
+            None,
+        );
+        provider.category = Some("managed".into());
+        let check = |p: &Provider, effort: &str| {
+            crate::model_reasoning::validate_desktop_effort(
+                p,
+                &json!({"model":id,"reasoning":{"effort":effort}}),
+            )
+        };
+        assert!(check(&provider, "none").is_err());
+        assert!(check(&provider, "high").is_ok());
+        assert_eq!(
+            row["supportedReasoningLevels"],
+            original["supportedReasoningLevels"]
+        );
+        assert_eq!(
+            row["defaultReasoningLevel"],
+            original["defaultReasoningLevel"]
+        );
+        provider.category = Some("custom".into());
+        assert!(check(&provider, "none").is_ok());
+        project_catalog_profile(&mut row, &PlatformProfiles::new());
+        assert_eq!(row, original);
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn reasoning_scopes_keep_auto_and_specific_groups_independent_on_two_surfaces() {
+        use axum::{extract::Query, routing::get, Json, Router};
+        let (_home, state) = isolated_state();
+        let id = "gpt-6.1-sol";
+        let owner = "synthetic-owner";
+        let mut status = YuanhengConnectionStatus {
+            connected: true,
+            user_id: Some(owner.into()),
+            ..Default::default()
+        };
+        let api=Router::new().route("/api/user/self/groups",get(||async {Json(json!({"data":{"vip":{},"auto":{}}}))}))
+         .route("/api/user/models",get(move |Query(q):Query<HashMap<String,String>>|async move {
+            assert_eq!(q["include"],"reasoning_profiles");
+            let levels=match q.get("group").map(String::as_str){
+                Some("vip")=>vec!["low","ultra"],Some("auto")=>vec![],_=>vec!["low"]
+            };
+            Json(json!({"data":[id],"reasoningCatalogVersion":2,"reasoningProfiles":{(id):{"supportedLevels":levels},"not-visible":{"supportedLevels":["high"]}}}))
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let result = reasoning_refresh::load_catalog(
+            &mut status,
+            None,
+            &client,
+            &origin,
+            "session=fixture",
+            owner,
+        )
+        .await;
+        server.abort();
+        let _ = server.await;
+        result.unwrap();
+        assert_eq!(status.reasoning_levels[id], ["low"]);
+        assert!(status.levels_for_group("auto")[id].is_empty());
+        assert_eq!(status.levels_for_group("vip")[id], ["low", "ultra"]);
+        assert_eq!(status.group_reasoning_profiles["vip"].len(), 1);
+        assert!(
+            reasoning::resolve("codex", id, Some("ultra"), &status.levels_for_group("vip")).is_ok()
+        );
+        assert!(
+            reasoning::resolve("codex", id, Some("ultra"), &status.levels_for_group("auto"))
+                .is_err()
+        );
+        for (surface, group) in [
+            (CodexSurface::Terminal, "auto"),
+            (CodexSurface::Desktop, "vip"),
+        ] {
+            install_stale_reasoning_fixture(&state, surface);
+            let mut p = managed_codex_provider_for_namespace(&state, surface.namespace())
+                .unwrap()
+                .unwrap();
+            p.notes = Some(format!("group={group} | reasoning=auto"));
+            save_managed_codex_provider(&state, surface.namespace(), &p).unwrap();
+        }
+        assert!(sync_owned_catalog_profiles(&state, owner, &status).unwrap());
+        for (surface, expected) in [
+            (CodexSurface::Terminal, false),
+            (CodexSurface::Desktop, true),
+        ] {
+            let p = managed_codex_provider_for_namespace(&state, surface.namespace())
+                .unwrap()
+                .unwrap();
+            let body = json!({"model":id,"reasoning":{"effort":"ultra"}});
+            assert_eq!(
+                crate::model_reasoning::validate_desktop_effort(&p, &body).is_ok(),
+                expected
+            );
+        }
+        status.base_url = "https://not-this-site.invalid".into();
+        assert!(normalize_cached_status(status)
+            .group_reasoning_profiles
+            .is_empty());
+    }
+
     #[tokio::test]
     #[serial]
     async fn reasoning_refresh_expands_future_model_and_preserves_last_good_offline() {
@@ -6900,8 +7098,10 @@ mod tests {
             let n = n.clone();
             async move {
                 assert_eq!(headers["cookie"], "session=fixture");
-                if uri.query()==Some("group=default") {return (axum::http::StatusCode::OK, Json(json!({"success":true,"data":[id]})));}
-                assert_eq!(uri.query(), Some("include=reasoning_profiles"));
+                if uri.query()==Some("include=reasoning_profiles") {
+                    return (axum::http::StatusCode::OK,Json(json!({"success":true,"data":[id],"reasoningCatalogVersion":2,"reasoningProfiles":{(id):{"supportedLevels":["low"]}}})));
+                }
+                assert_eq!(uri.query(), Some("group=default&include=reasoning_profiles"));
                 let attempt = n.fetch_add(1, Ordering::SeqCst);
                 if attempt==3 { return (axum::http::StatusCode::SERVICE_UNAVAILABLE,Json(json!({"success":false}))); }
                 let mut levels = vec!["low", "medium", "high", "xhigh", "max"];
@@ -6914,10 +7114,13 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let mut last = String::new();
-        for expected in [5, 6, 6] {
-            reasoning_refresh::refresh_at(&state, &client, &origin)
-                .await
-                .unwrap();
+        for (expected, changed) in [(5, true), (6, true), (6, false)] {
+            assert_eq!(
+                reasoning_refresh::refresh_at(&state, &client, &origin)
+                    .await
+                    .unwrap(),
+                changed
+            );
             let cfg = std::fs::read_to_string(&path).unwrap();
             let cat = crate::codex_config::resolve_cc_switch_catalog_path(
                 &cfg,
@@ -6941,9 +7144,11 @@ mod tests {
             }
             last = cfg;
         }
+        let before = state.db.get_setting(CACHE_KEY).unwrap();
         assert!(reasoning_refresh::refresh_at(&state, &client, &origin)
             .await
             .is_err());
+        assert_eq!(state.db.get_setting(CACHE_KEY).unwrap(), before);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), last);
         assert_eq!(count.load(Ordering::SeqCst), 4);
         drop(client);
@@ -8842,23 +9047,6 @@ mod tests {
     }
 
     #[test]
-    fn extracts_models_without_unrelated_names() {
-        let mut models = BTreeSet::new();
-        collect_model_names(
-            &serde_json::json!({
-                "data": [
-                    { "model_name": "gpt-5.6" },
-                    { "model": "claude-opus-4-6", "name": "not-a-model" }
-                ]
-            }),
-            &mut models,
-        );
-        assert_eq!(models.len(), 2);
-        assert!(models.contains("gpt-5.6"));
-        assert!(!models.contains("not-a-model"));
-    }
-
-    #[test]
     fn parses_live_api_model_catalog() {
         let models = parse_api_models(&serde_json::json!({
             "data": [
@@ -10077,16 +10265,16 @@ mod tests {
     fn native_stamp_tracks_effective_offline_levels_and_explicit_withdrawal() {
         let mut c = YuanhengConnectionStatus::default();
         let names = vec!["gpt-6-astra".into()];
-        let seed = native_profile_stamp(&c, &names);
+        let seed = native_profile_stamp(&c, None, &names);
         assert!(!seed.is_empty());
         c.platform_reasoning_profiles.insert(
             names[0].clone(),
             fallback_reasoning_profile(&names[0]).unwrap(),
         );
-        assert_eq!(native_profile_stamp(&c, &names), seed);
+        assert_eq!(native_profile_stamp(&c, None, &names), seed);
         c.platform_reasoning_profiles
             .insert(names[0].clone(), Default::default());
-        assert_ne!(native_profile_stamp(&c, &names), seed);
+        assert_ne!(native_profile_stamp(&c, None, &names), seed);
     }
 
     #[test]

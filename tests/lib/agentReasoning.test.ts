@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  reasoningForGroup,
   reasoningForSelection,
   toolReasoningLevels,
 } from "@/lib/agentReasoning";
@@ -31,5 +32,38 @@ describe("native reasoning capabilities", () => {
     expect(
       toolReasoningLevels("accio-work", "gpt-6-astra", ["low", "ultra"]),
     ).toEqual(["low", "ultra"]);
+  });
+});
+
+it("scopes choices and defaults without mistaking an empty list for missing data", () => {
+  const connection = {
+    reasoningLevels: { m: ["low" as const] },
+    reasoningDefaults: { m: "low" as const },
+    groupReasoningProfiles: {
+      vip: { m: { supportedLevels: ["ultra" as const] } },
+      auto: { m: { supportedLevels: [] } },
+      narrow: {
+        m: {
+          supportedLevels: ["high" as const],
+          defaultLevel: "high" as const,
+        },
+      },
+    },
+  };
+  expect(reasoningForGroup(connection, "m", "vip")).toEqual({
+    levels: ["ultra"],
+    defaultLevel: undefined,
+  });
+  expect(reasoningForGroup(connection, "m", "auto")).toEqual({
+    levels: [],
+    defaultLevel: undefined,
+  });
+  expect(reasoningForGroup(connection, "m", "narrow")).toEqual({
+    levels: ["high"],
+    defaultLevel: "high",
+  });
+  expect(reasoningForGroup(connection, "m")).toEqual({
+    levels: ["low"],
+    defaultLevel: "low",
   });
 });

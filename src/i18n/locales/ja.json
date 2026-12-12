@@ -1,4 +1,5 @@
 {
+  "restoreAutomaticReasoning": "自動に戻す（使用量が増える場合があります）",
   "mcode": {
     "entry": "新バージョンを試す",
     "badge": "新世代",
