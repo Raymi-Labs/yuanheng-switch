@@ -45,6 +45,7 @@ export function ImagegenCapabilityCard({ tool }: { tool: YuanhengToolId }) {
     status.imageModels.includes(status.selectedImageModel)
       ? status.selectedImageModel
       : null;
+  const repairable = supported && status?.enabled && status.repairable;
   const ready = Boolean(status?.ready && selectedModel && !status.error);
   const groupOptions = [
     { value: "", label: dt("请选择图片分组"), disabled: true },
@@ -63,11 +64,17 @@ export function ImagegenCapabilityCard({ tool }: { tool: YuanhengToolId }) {
     toast.error(dt("图像能力操作失败"), { description: String(error) });
 
   const install = async () => {
+    const context = capability.contextKey;
     try {
-      await capability.install();
-      toast.success(dt("图像能力已安装或更新"));
+      if (repairable) await capability.repair();
+      else await capability.install();
+      if (alive.current && currentContext.current === context)
+        toast.success(
+          repairable ? dt("已备份并修复图像技能") : dt("图像能力已安装或更新"),
+        );
     } catch (error) {
-      reportError(error);
+      if (alive.current && currentContext.current === context)
+        reportError(error);
     }
   };
   const toggle = async (enabled: boolean) => {
@@ -216,7 +223,7 @@ export function ImagegenCapabilityCard({ tool }: { tool: YuanhengToolId }) {
                     triggerClassName="w-full sm:w-72 text-xs"
                     onChange={(group) => void configureGroup(group)}
                   />
-                  {!ready && (
+                  {!ready && !repairable && (
                     <Button
                       size="sm"
                       variant="outline"
@@ -261,7 +268,9 @@ export function ImagegenCapabilityCard({ tool }: { tool: YuanhengToolId }) {
                   role="alert"
                   className="mt-2 break-words text-xs text-destructive"
                 >
-                  {status.error}
+                  {repairable
+                    ? dt("本地技能有改动，修复将备份原文件并恢复内置版本。")
+                    : status.error}
                 </p>
               )}
               {tool === "workbuddy" && (
@@ -285,7 +294,7 @@ export function ImagegenCapabilityCard({ tool }: { tool: YuanhengToolId }) {
               />
               <Button
                 size="sm"
-                variant={status?.enabled ? "outline" : "default"}
+                variant={status?.enabled && !repairable ? "outline" : "default"}
                 disabled={busy}
                 onClick={() => void install()}
               >
@@ -296,7 +305,11 @@ export function ImagegenCapabilityCard({ tool }: { tool: YuanhengToolId }) {
                 ) : (
                   <Sparkles className="h-4 w-4" />
                 )}
-                {status?.enabled ? dt("更新能力") : dt("安装并启用")}
+                {repairable
+                  ? dt("备份并修复")
+                  : status?.enabled
+                    ? dt("更新能力")
+                    : dt("安装并启用")}
               </Button>
               {tool === "workbuddy" && (
                 <Button

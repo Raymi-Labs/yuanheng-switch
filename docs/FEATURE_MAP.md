@@ -227,6 +227,8 @@ Claude diagnostic persistence uses a bounded background writer, not disk I/O on 
 
 [图像卡片](../src/components/desktop/ImagegenCapabilityCard.tsx) 使用实际 activeTool 与[专用状态/启停/导出 API](../src-tauri/src/commands/skill_imagegen.rs)，其余能力保持 core AppId。图片分组独立选择；尚无选择时默认“生图和视频”，可在卡片内连接或更新，旧绑定需要验证专用凭据。真实目录检查通过才展示就绪和自动选择的型号；未授权 GPT Image 时明确引导选组。DSH 使用当前 DSH_HOME/skills；WorkBuddy 开发模式读取 ~/.codebuddy/skills（同目录也供 CodeBuddy Code 发现），办公模式导出本机 ZIP 再由用户导入。导入包绑定本机稳定 runtime 路径，随 Core 端口同步，不包含密钥。
 
+已启用的图片技能副本被修改且本机绑定有效时，原更新按钮变为「备份并修复」。[修复命令](../src-tauri/src/commands/skill_imagegen.rs)将当前工具原目录保留到元衡配置目录的 `imagegen-backups/`，从校验过的共享源恢复副本并重新同步。保留分组与凭据，后台不替换修改过的副本。见[修复边界](../.agents/notes/implemented/bug-fix/2026-12-22-image-skill-repair.md)。
+
 默认图片连接可附带有权限的“福利”[单组凭据](../src-tauri/src/commands/yuanheng/imagegen_token.rs)。[提交前模型选组](../src-tauri/src/proxy/images/group_routing.rs)在主组目录明确缺少请求模型时才使用福利，同名模型主组优先；目录/鉴权/额度/生成失败不引发跨组重发，原始JSON及multipart保留。用户另选图片组保持单组；聊天统一令牌和平台通用自动路由不变。福利规则由现有分组旁的tooltip展示。见[调用分组说明](guides/image-skill-group.md)。
 
 [Skill](../src-tauri/src/resources/builtin_skills/meta-api-imagegen/SKILL.md) 允许隐式调用，按宿主支持的图片/结果预览展示后继续任务；实际选择由宿主 Agent 决定。纯文本模型不强制视觉检查。OpenCode 发现其他应用同名副本时，宿主标记检查会拒绝使用该绑定，需选择自己的安装路径。Codex 仅在接口明确不支持时最多一次兼容回退，网络/业务/保存失败不重复生成，最终图片与 partial 区分。Node 模拟 HTTP、Rust 安装/路由和界面回归不代表原生 WorkBuddy 办公导入或真实付费生成验收。原始取舍见[自动图像技能](../.agents/notes/implemented/feature/2026-10-23-automatic-image-skill.md)，多应用扩展见[决策笔记](../.agents/notes/implemented/feature/2026-10-23-multi-app-image-skill.md)，独立图片分组及实际权限检查见[修复笔记](../.agents/notes/implemented/bug-fix/2026-10-23-independent-image-group.md)。

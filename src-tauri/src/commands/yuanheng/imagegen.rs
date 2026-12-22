@@ -490,6 +490,7 @@ pub struct ImagegenToolStatus {
     enabled: bool,
     configured: bool,
     ready: bool,
+    repairable: bool,
     error: Option<String>,
     scope: String,
     image_group: Option<String>,
@@ -544,6 +545,7 @@ where
         enabled: false,
         configured: false,
         ready: false,
+        repairable: false,
         error: None,
         scope: "unsupported".into(),
         image_group: None,
@@ -590,7 +592,10 @@ where
     };
     if result.enabled {
         match SkillService::validate_builtin_imagegen_projection(&state.db, target) {
-            Err(error) => result.error = Some(error.to_string()),
+            Err(error) => {
+                result.repairable = error.is::<crate::services::skill::ModifiedImagegenCopy>();
+                result.error = Some(error.to_string());
+            }
             Ok(()) => {
                 match read_runtime(&target.runtime_path().map_err(|e| e.to_string())?, target) {
                     Ok(Some(value)) => {
@@ -740,6 +745,24 @@ mod tests {
                 .settings_config["auth"]["OPENAI_API_KEY"],
             "sk-chat-synthetic"
         );
+        let path = ImagegenTarget::Dsh
+            .projection_path()
+            .unwrap()
+            .join("SKILL.md");
+        std::fs::write(&path, "custom").unwrap();
+        let conflict =
+            tool_status_with_catalog(&state, "dsh", || async { Ok(vec!["gpt-image-2".into()]) })
+                .await
+                .unwrap();
+        assert!(conflict.repairable && !conflict.ready);
+        SkillService::repair_builtin_imagegen_for(&db, ImagegenTarget::Dsh).unwrap();
+        sync_tool(&state, "dsh", false).await.unwrap();
+        let repaired =
+            tool_status_with_catalog(&state, "dsh", || async { Ok(vec!["gpt-image-2".into()]) })
+                .await
+                .unwrap();
+        assert!(repaired.ready && !repaired.repairable && repaired.error.is_none());
+        assert_eq!(repaired.image_group, good.image_group);
         fixture::enable(&db, "dsh", false);
         let disabled = tool_status_with_catalog(&state, "dsh", || async {
             panic!("disabled skill must not query a catalog")

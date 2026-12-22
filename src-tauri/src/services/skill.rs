@@ -21,6 +21,7 @@ use crate::database::Database;
 use crate::error::format_skill_error;
 
 mod builtin_imagegen;
+pub(crate) use builtin_imagegen::ModifiedImagegenCopy;
 mod imagegen_target;
 pub use imagegen_target::ImagegenTarget;
 

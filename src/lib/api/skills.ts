@@ -21,6 +21,7 @@ export interface ImagegenToolStatus {
   enabled: boolean;
   configured: boolean;
   ready: boolean;
+  repairable?: boolean;
   imageGroup: string | null;
   fallbackImageGroup?: string | null;
   imageModels: string[];
@@ -45,6 +46,9 @@ export const imagegenApi = {
   },
   install(tool: YuanhengToolId): Promise<ImagegenToolStatus> {
     return invoke("install_imagegen_for_tool", { tool });
+  },
+  repair(tool: YuanhengToolId): Promise<ImagegenToolStatus> {
+    return invoke("repair_imagegen_for_tool", { tool });
   },
   setEnabled(
     tool: YuanhengToolId,

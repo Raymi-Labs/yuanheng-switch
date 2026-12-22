@@ -23,6 +23,10 @@ describe("image capability IPC", () => {
       tool: "dsh",
       group: null,
     });
+    await imagegenApi.repair("chatgpt-desktop");
+    expect(invoke).toHaveBeenLastCalledWith("repair_imagegen_for_tool", {
+      tool: "chatgpt-desktop",
+    });
     await imagegenApi.install("workbuddy");
     expect(invoke).toHaveBeenLastCalledWith("install_imagegen_for_tool", {
       tool: "workbuddy",

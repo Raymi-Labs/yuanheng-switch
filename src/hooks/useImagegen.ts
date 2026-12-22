@@ -52,6 +52,12 @@ export function useImagegen(tool: YuanhengToolId) {
     onSuccess,
     onSettled: settled,
   });
+  const repair = useMutation({
+    mutationFn: async ({ tool }: MutationContext) =>
+      statusForTool(await imagegenApi.repair(tool), tool),
+    onSuccess,
+    onSettled: settled,
+  });
   const toggle = useMutation({
     mutationFn: async ({
       tool,
@@ -81,10 +87,12 @@ export function useImagegen(tool: YuanhengToolId) {
     contextKey: JSON.stringify(key),
     busy:
       install.isPending ||
+      repair.isPending ||
       toggle.isPending ||
       configureGroup.isPending ||
       exportSkill.isPending,
     install: () => install.mutateAsync({ tool, key }),
+    repair: () => repair.mutateAsync({ tool, key }),
     setEnabled: (enabled: boolean) =>
       toggle.mutateAsync({ tool, key, enabled }),
     configureGroup: (group: string | null) =>

@@ -185,6 +185,10 @@ fn projection_hash(projection: &Projection) -> Result<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("客户端中的图像生成技能已被本地修改，已保留")]
+pub(crate) struct ModifiedImagegenCopy;
+
 fn validate_projection(
     projection: &Projection,
     source: &Path,
@@ -220,6 +224,9 @@ fn validate_projection(
         return Err(anyhow!("客户端中存在外部图像生成技能链接，已保留"));
     }
     if expected != Some(projection_hash(projection)?.as_str()) {
+        if projection.validate_binding()? {
+            return Err(ModifiedImagegenCopy.into());
+        }
         return Err(anyhow!("客户端中的图像生成技能已被本地修改，已保留"));
     }
     Ok(())
@@ -425,6 +432,27 @@ impl SkillService {
         let _guard = lock()?;
         maintain_locked(db, target, true)?.ok_or_else(|| anyhow!("图像生成技能未安装"))
     }
+    pub(crate) fn repair_builtin_imagegen_for(
+        db: &Arc<Database>,
+        target: ImagegenTarget,
+    ) -> Result<()> {
+        let _guard = lock()?;
+        let skill = owned_record(db)?.ok_or_else(|| anyhow!("图像生成技能未安装"))?;
+        let source = Self::get_ssot_dir()?.join(BUILTIN_IMAGEGEN_DIRECTORY);
+        let active = ImagegenTarget::enabled_targets(&skill.apps)
+            .into_iter()
+            .map(Projection::new)
+            .collect::<Result<Vec<_>>>()?;
+        validate_locations(&source, &active)?;
+        let current = active
+            .iter()
+            .find(|p| p.target == target)
+            .ok_or_else(|| anyhow!("此客户端尚未启用图像生成技能"))?;
+        let backups = get_app_config_dir().join("imagegen-backups");
+        validate_locations(&backups, &active)?;
+        repair_at(&skill, &source, current, &backups).map(|_| ())
+    }
+
     pub fn toggle_builtin_imagegen_for(
         db: &Arc<Database>,
         target: ImagegenTarget,
@@ -463,6 +491,64 @@ impl SkillService {
         let (skill, projection) = validated_projection(db, target)?;
         export_snapshot_at(&skill, &projection)
     }
+}
+
+// Repair never upgrades the shared bundle or rewrites other clients. Keep the
+// original outside skill discovery and outside automatic uninstall-backup pruning.
+fn repair_at(
+    skill: &InstalledSkill,
+    source: &Path,
+    projection: &Projection,
+    backups: &Path,
+) -> Result<PathBuf> {
+    let expected = skill.content_hash.as_deref();
+    validate_hash(source, expected)?;
+    match validate_projection(
+        projection,
+        source,
+        expected,
+        projection.target.is_enabled(&skill.apps),
+    ) {
+        Err(error) if error.is::<ModifiedImagegenCopy>() => {}
+        Err(error) => return Err(error),
+        Ok(()) => return Err(anyhow!("图像技能状态已变化，请刷新后重试")),
+    }
+    if SkillService::is_symlink(backups) {
+        return Err(anyhow!("图像技能备份目录不能是链接"));
+    }
+    fs::create_dir_all(backups).context("无法创建图像技能备份目录，已保留原文件")?;
+    let staging = tempfile::tempdir_in(backups)?;
+    let fresh = Projection {
+        path: staging.path().join(BUILTIN_IMAGEGEN_DIRECTORY),
+        ..projection.clone()
+    };
+    copy_projection(source, &fresh).context("无法准备内置图像技能，已保留原文件")?;
+    validate_projection(&fresh, source, expected, true)?;
+    if !fresh.validate_binding()? {
+        return Err(anyhow!("图像技能绑定尚未就绪，已保留原文件"));
+    }
+    let backup = backups.join(format!(
+        "{}-{}-{}",
+        projection.target.as_str(),
+        Utc::now().format("%Y%m%d-%H%M%S"),
+        uuid::Uuid::new_v4()
+    ));
+    swap_with_backup(&projection.path, &fresh.path, &backup)?;
+    Ok(backup)
+}
+
+fn swap_with_backup(current: &Path, fresh: &Path, backup: &Path) -> Result<()> {
+    fs::rename(current, backup)
+        .context("无法备份图像技能，已保留原文件。请检查磁盘位置和文件占用情况")?;
+    if let Err(error) = fs::rename(fresh, current) {
+        if exists(current) || fs::rename(backup, current).is_err() {
+            return Err(anyhow!(
+                "修复失败，原文件保留在元衡配置目录的 imagegen-backups 中：{error}"
+            ));
+        }
+        return Err(error).context("图像技能修复失败，已还原原文件");
+    }
+    Ok(())
 }
 
 fn validated_projection(
@@ -1065,6 +1151,70 @@ mod tests {
             );
             assert!(exists(&p.path));
         }
+    }
+
+    #[test]
+    fn repair_preserves_edits_and_only_replaces_the_selected_copy() {
+        let f = Fixture::new();
+        let first = f.install(None, ImagegenTarget::Dsh).unwrap();
+        let skill = f.install(Some(&first), ImagegenTarget::Codex).unwrap();
+        let p = f.projection(ImagegenTarget::Codex);
+        let other = f.projection(ImagegenTarget::Dsh).path.join("SKILL.md");
+        fs::write(&other, "keep").unwrap();
+        fs::write(p.path.join("SKILL.md"), "personal").unwrap();
+        fs::write(p.path.join("extra.txt"), "notes").unwrap();
+        let root = f.temp.path().join("backups");
+        let repair = || repair_at(&skill, &f.source(), p, &root);
+        assert!(f.install(Some(&skill), p.target).is_err());
+        fs::write(&root, "blocked").unwrap();
+        assert!(repair().is_err());
+        assert_eq!(fs::read(p.path.join("SKILL.md")).unwrap(), b"personal");
+        fs::remove_file(&root).unwrap();
+        let backup = repair().unwrap();
+        assert_eq!(fs::read(backup.join("SKILL.md")).unwrap(), b"personal");
+        assert_eq!(fs::read(backup.join("extra.txt")).unwrap(), b"notes");
+        assert_eq!(fs::read(other).unwrap(), b"keep");
+        assert!(p.validate_binding().unwrap());
+        assert_eq!(
+            projection_hash(p).unwrap(),
+            skill.content_hash.as_ref().unwrap().as_str()
+        );
+        assert!(repair().is_err());
+        assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn failed_publish_rolls_back_the_original_directory() {
+        let f = Fixture::new();
+        let current = &f.projection(ImagegenTarget::Codex).path;
+        fs::create_dir_all(current).unwrap();
+        fs::write(current.join("SKILL.md"), "keep").unwrap();
+        let backup = f.temp.path().join("backup");
+        assert!(swap_with_backup(current, &f.temp.path().join("missing"), &backup).is_err());
+        assert_eq!(fs::read(current.join("SKILL.md")).unwrap(), b"keep");
+        assert!(!backup.exists());
+    }
+
+    #[test]
+    fn repair_requires_trusted_source_binding_and_enabled_target() {
+        let f = Fixture::new();
+        let mut skill = f.install(None, ImagegenTarget::Codex).unwrap();
+        let p = f.projection(ImagegenTarget::Codex);
+        let root = f.temp.path().join("backups");
+        let edit = p.path.join("SKILL.md");
+        fs::write(&edit, "keep").unwrap();
+        skill.apps.codex = false;
+        assert!(repair_at(&skill, &f.source(), p, &root).is_err());
+        skill.apps.codex = true;
+        fs::remove_file(p.path.join(BINDING_FILE)).unwrap();
+        assert!(repair_at(&skill, &f.source(), p, &root).is_err());
+        fs::write(p.path.join(BINDING_FILE), "bad").unwrap();
+        assert!(repair_at(&skill, &f.source(), p, &root).is_err());
+        p.write_binding().unwrap();
+        fs::write(f.source().join("SKILL.md"), "untrusted").unwrap();
+        assert!(repair_at(&skill, &f.source(), p, &root).is_err());
+        assert_eq!(fs::read(edit).unwrap(), b"keep");
+        assert!(!root.exists());
     }
 
     #[test]

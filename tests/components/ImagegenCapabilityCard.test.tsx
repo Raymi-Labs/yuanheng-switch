@@ -21,6 +21,7 @@ const api = vi.hoisted(() => ({
   listGroups: vi.fn(),
   configureGroup: vi.fn(),
   install: vi.fn(),
+  repair: vi.fn(),
   setEnabled: vi.fn(),
   exportSkill: vi.fn(),
 }));
@@ -130,6 +131,56 @@ beforeEach(() => {
 });
 
 describe("tool-scoped image capability", () => {
+  it("repairs the active tool in one action without changing the connection", async () => {
+    const conflict = status("dsh", {
+      imageGroup: "生图和视频",
+      ready: false,
+      repairable: true,
+      error: "客户端中的图像生成技能已被本地修改，已保留",
+    });
+    api.getStatus.mockResolvedValue(conflict);
+    api.repair.mockImplementation(async () => {
+      api.getStatus.mockResolvedValue(status("dsh"));
+      return status("dsh");
+    });
+    mount("dsh");
+    const button = await screen.findByRole("button", { name: "备份并修复" });
+    expect(screen.queryByText("更新图片连接")).toBeNull();
+    expect(screen.queryByText("更新能力")).toBeNull();
+    fireEvent.click(button);
+    expect(await screen.findByText("图像能力已就绪")).toBeVisible();
+    expect(api.repair).toHaveBeenCalledWith("dsh");
+    expect(api.repair).toHaveBeenCalledTimes(1);
+    expect(api.install).not.toHaveBeenCalled();
+    expect(api.configureGroup).not.toHaveBeenCalled();
+  });
+
+  it("keeps repair available after a failed backup without falling back to install", async () => {
+    api.getStatus.mockResolvedValue(
+      status("codex", { ready: false, repairable: true, error: "edited" }),
+    );
+    api.repair.mockRejectedValue(new Error("backup failed"));
+    mount("codex");
+    fireEvent.click(await screen.findByRole("button", { name: "备份并修复" }));
+    await waitFor(() => expect(state.error).toHaveBeenCalled());
+    expect(screen.getByRole("button", { name: "备份并修复" })).toBeEnabled();
+    expect(state.success).not.toHaveBeenCalled();
+    expect(api.install).not.toHaveBeenCalled();
+    expect(api.configureGroup).not.toHaveBeenCalled();
+  });
+
+  it("does not offer repair based on an error string alone", async () => {
+    api.getStatus.mockResolvedValue(
+      status("codex", {
+        ready: false,
+        error: "客户端中的图像生成技能已被本地修改，已保留",
+      }),
+    );
+    mount("codex");
+    expect(await screen.findByText("更新能力")).toBeVisible();
+    expect(screen.queryByText("备份并修复")).toBeNull();
+  });
+
   it("shows the fallback policy only when the connection reports an enabled fallback", async () => {
     api.getStatus.mockResolvedValue(
       status("claude", {

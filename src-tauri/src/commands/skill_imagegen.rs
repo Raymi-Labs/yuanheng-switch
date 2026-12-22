@@ -48,6 +48,19 @@ pub async fn install_imagegen_for_tool(
 }
 
 #[tauri::command]
+pub async fn repair_imagegen_for_tool(
+    tool: String,
+    app_state: State<'_, AppState>,
+) -> Result<ImagegenToolStatus, String> {
+    let target = ImagegenTarget::parse(&tool).map_err(|e| e.to_string())?;
+    SkillService::repair_builtin_imagegen_for(&app_state.db, target).map_err(|e| e.to_string())?;
+    sync_yuanheng_imagegen_tool(&app_state, &tool, false)
+        .await
+        .map_err(|error| format!("技能已备份并修复，但图像连接同步未完成：{error}"))?;
+    imagegen_tool_status(&app_state, &tool).await
+}
+
+#[tauri::command]
 pub async fn set_imagegen_tool_enabled(
     tool: String,
     enabled: bool,

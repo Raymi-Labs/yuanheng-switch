@@ -1573,6 +1573,7 @@ pub fn run() {
             commands::list_imagegen_groups,
             commands::configure_imagegen_group,
             commands::install_imagegen_for_tool,
+            commands::repair_imagegen_for_tool,
             commands::set_imagegen_tool_enabled,
             commands::export_imagegen_skill,
             // Auto launch

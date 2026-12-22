@@ -1,6 +1,27 @@
 // Chinese source, English, Japanese, Korean and Traditional Chinese.
 const rows = [
   [
+    "备份并修复",
+    "Back up and repair",
+    "バックアップして修復",
+    "백업 후 복구",
+    "備份並修復",
+  ],
+  [
+    "本地技能有改动，修复将备份原文件并恢复内置版本。",
+    "Repair will back up your local changes and restore the built-in skill.",
+    "変更されたファイルをバックアップし、内蔵スキルに戻します。",
+    "변경된 파일을 백업하고 기본 제공 스킬을 복원합니다.",
+    "本機技能有變更，修復將備份原始檔案並還原內建版本。",
+  ],
+  [
+    "已备份并修复图像技能",
+    "Image skill backed up and repaired",
+    "画像スキルをバックアップして修復しました",
+    "이미지 스킬을 백업하고 복구했습니다",
+    "已備份並修復圖片技能",
+  ],
+  [
     "图片分组规则",
     "Image group routing",
     "画像グループのルール",
