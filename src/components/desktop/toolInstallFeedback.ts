@@ -3,6 +3,7 @@ import { getFeedbackContext } from "@/lib/feedbackContext";
 import { toast } from "@/lib/toast";
 import { settingsApi } from "@/lib/api/settings";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import type { YuanhengToolId } from "@/lib/api";
 import { dt } from "./desktopI18n";
 import type { ToolLifecyclePhase } from "@/lib/toolLifecycleState";
 
@@ -66,4 +67,37 @@ export function showToolInstallError(
           }
         : undefined,
   });
+}
+
+export function cliToolHint(cmd: string) {
+  return dt(
+    "这是命令行工具，安装后不会生成应用图标。点击“启动”即可在终端运行 {{cmd}}。",
+    { cmd },
+  );
+}
+
+export function showToolLaunchError(
+  message: string,
+  app: YuanhengToolId,
+  command?: string,
+) {
+  const automationDenied = message.startsWith("[MACOS_TERMINAL_AUTOMATION]");
+  // Bare codex would skip the managed session bridge and any selected speed.
+  const manualCommand = automationDenied && app !== "codex" && command;
+  toast.error(
+    automationDenied
+      ? dt(
+          "macOS 未允许 Meta API 控制“终端”（-1743）。请在“系统设置 → 隐私与安全性 → 自动化”中开启权限。",
+        )
+      : message,
+    {
+      feedbackTool: app,
+      feedbackSource: "launch",
+      description: manualCommand
+        ? dt("也可以直接打开系统终端，输入 {{cmd}} 启动。", {
+            cmd: manualCommand,
+          })
+        : undefined,
+    },
+  );
 }

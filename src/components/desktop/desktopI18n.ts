@@ -1264,6 +1264,17 @@ export const DESKTOP_EN: Record<string, string> = {
   本地模型路由未运行: "Local Model Route Is Not Running",
   "Codex 或 Claude Desktop 的配置存在，但本地协议路由未启动。":
     "Codex or Claude Desktop is configured, but the local protocol route is not running.",
+  "命令行工具 · 终端命令 {{cmd}}": "CLI tool · Run {{cmd}} in Terminal",
+  "这是命令行工具，安装后不会生成应用图标。点击“启动”即可在终端运行 {{cmd}}。":
+    "This command-line tool has no app icon. Click Launch to run {{cmd}} in Terminal.",
+  "也可以直接打开系统终端，输入 {{cmd}} 启动。":
+    "You can also open Terminal and run {{cmd}} directly.",
+  "macOS 未允许 Meta API 控制“终端”（-1743）。请在“系统设置 → 隐私与安全性 → 自动化”中开启权限。":
+    "macOS blocked Meta API from controlling Terminal (-1743). Allow access in System Settings → Privacy & Security → Automation.",
+  "为什么安装 Hermes / Claude Code 等工具后，在系统应用里搜不到？":
+    "Why can't I find Hermes or Claude Code in Applications after installing?",
+  "Hermes、Claude Code、Codex CLI、Gemini CLI、OpenCode 等属于命令行工具，不会生成桌面应用图标。请在元衡中点击“启动”在终端打开，或直接打开系统终端输入对应命令（如 hermes）。":
+    "Hermes, Claude Code, Codex CLI, Gemini CLI, and OpenCode are command-line tools and do not create desktop app icons. Click Launch in Meta API to open them in Terminal, or open Terminal and run the command (for example, hermes).",
 };
 
 const DYNAMIC_EN: Array<[RegExp, (...matches: string[]) => string]> = [

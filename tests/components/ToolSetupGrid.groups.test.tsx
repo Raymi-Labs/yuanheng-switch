@@ -548,4 +548,16 @@ describe("tool group restoration", () => {
       confirm.mockRestore();
     },
   );
+  it("labels CLI tools like Hermes as command-line tools with terminal command hints", () => {
+    render(<ToolSetupGrid />);
+    expect(
+      screen.getByText(
+        "这是命令行工具，安装后不会生成应用图标。点击“启动”即可在终端运行 hermes。",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText("命令行工具 · 终端命令 grok")).toBeVisible();
+    expect(
+      screen.queryByText(/终端命令 chatgpt-desktop/),
+    ).not.toBeInTheDocument();
+  });
 });

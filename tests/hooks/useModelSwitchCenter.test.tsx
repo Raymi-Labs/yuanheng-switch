@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { toast as sonnerToast } from "sonner";
 import type {
   YuanhengConnectionStatus,
   YuanhengToolConfigureResult,
@@ -1186,5 +1187,76 @@ describe("useModelSwitchCenter", () => {
     });
     expect(configureResolvers.size).toBe(0);
     expect(result.current.reasoning.claude).toBe("auto");
+  });
+
+  it("explains CLI terminal launch after Hermes installs and when terminal launch fails", async () => {
+    statuses = [toolStatus("hermes", "model-a")];
+    const original = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((command: string, payload?: unknown) => {
+      if (command === "run_tool_lifecycle_action") {
+        return Promise.resolve({ ok: true });
+      }
+      if (command === "launch_tool") {
+        return Promise.reject(
+          new Error(
+            "[MACOS_TERMINAL_AUTOMATION] 无法通过 Apple 事件控制 Terminal.app（错误 -1743）。",
+          ),
+        );
+      }
+      return original(command, payload as Record<string, unknown>);
+    });
+    vi.mocked(sonnerToast.success).mockClear();
+    vi.mocked(sonnerToast.error).mockClear();
+
+    const { wrapper } = createWrapper();
+    const { result } = renderHook(() => useModelSwitchCenter(), { wrapper });
+    await waitFor(() => expect(result.current.models.hermes).toBe("model-a"));
+
+    await act(async () => {
+      await result.current.install("hermes");
+    });
+    expect(sonnerToast.success).toHaveBeenCalledWith(
+      "Hermes 安装完成并已验证可运行",
+      expect.objectContaining({
+        description:
+          "这是命令行工具，安装后不会生成应用图标。点击“启动”即可在终端运行 hermes。",
+      }),
+    );
+
+    await act(async () => {
+      await result.current.launch("hermes");
+    });
+    expect(sonnerToast.error).toHaveBeenCalledWith(
+      expect.stringMatching(/-1743.*系统设置.*自动化/),
+      expect.objectContaining({
+        description: "也可以直接打开系统终端，输入 hermes 启动。",
+      }),
+    );
+  });
+
+  it("does not suggest launching manually after preflight fails", async () => {
+    statuses = [toolStatus("hermes", "model-a")];
+    const original = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((command: string, payload?: unknown) => {
+      if (command === "preflight_yuanheng_tool") {
+        return Promise.reject(new Error("凭据验证失败"));
+      }
+      return original(command, payload as Record<string, unknown>);
+    });
+    vi.mocked(sonnerToast.error).mockClear();
+    const { wrapper } = createWrapper();
+    const { result } = renderHook(() => useModelSwitchCenter(), { wrapper });
+    await waitFor(() => expect(result.current.models.hermes).toBe("model-a"));
+    await act(async () => {
+      await result.current.launch("hermes");
+    });
+    expect(invokeMock).not.toHaveBeenCalledWith(
+      "launch_tool",
+      expect.anything(),
+    );
+    expect(sonnerToast.error).toHaveBeenCalledWith(
+      expect.stringContaining("凭据验证失败"),
+      expect.objectContaining({ description: undefined }),
+    );
   });
 });

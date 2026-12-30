@@ -24,6 +24,7 @@ import { CompactSelectPicker } from "./CompactSelectPicker";
 import {
   canInstallTool,
   DESKTOP_DOWNLOAD_URLS,
+  TOOL_COMMANDS,
   TOOL_VERSION_TARGETS,
   reasoningLabel,
   toolLabel,
@@ -37,7 +38,7 @@ import { launchDirectoryLabel } from "./useToolLaunchDirectories";
 import { AccioConnectionNotice } from "./AccioConnectionNotice";
 import { accioConfigurationBlocked } from "@/lib/api/yuanheng";
 import { ToolInstallCancel } from "./ToolInstallCancel";
-import { toolInstallLabel } from "./toolInstallFeedback";
+import { cliToolHint, toolInstallLabel } from "./toolInstallFeedback";
 import { useToolLifecycleState } from "@/lib/toolLifecycleState";
 
 interface FocusToolCardProps {
@@ -130,6 +131,10 @@ function FocusToolStateCard({
   const phase = lifecycle.get(target ?? "");
   const busy = installing || Boolean(phase);
   const download = selectedTool && DESKTOP_DOWNLOAD_URLS[selectedTool];
+  const cliCommand =
+    selectedTool && isYuanhengCliTool(selectedTool)
+      ? TOOL_COMMANDS[selectedTool]
+      : undefined;
   const Icon = error ? AlertTriangle : Wrench;
   return (
     <section className={focusCardShell}>
@@ -149,7 +154,9 @@ function FocusToolStateCard({
         <p className="mt-1 max-w-sm text-[10.5px] text-white/55">
           {error
             ? dt("没有将检测失败误判为未安装，你可以重新检测或进入工具管理。")
-            : dt("安装或配置工具后，这里会显示当前工具、模型和目录分组。")}
+            : cliCommand
+              ? cliToolHint(cliCommand)
+              : dt("安装或配置工具后，这里会显示当前工具、模型和目录分组。")}
         </p>
         <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
           <button
@@ -558,26 +565,38 @@ export function FocusToolCard({
       </div>
 
       {isYuanhengCliTool(app) && (
-        <button
-          type="button"
-          disabled={pending || launchDirectoryPending}
-          aria-label={dt("选择 {{tool}} 工作目录", {
-            tool: toolLabel(app),
-          })}
-          title={launchDirectory ?? dt("用户主目录")}
-          onClick={() => void chooseLaunchDirectory(app)}
-          className="inline-flex min-w-0 items-center gap-1.5 text-[10px] text-white/60 transition-colors hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          {launchDirectoryPending ? (
-            <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
-          ) : (
-            <FolderOpen className="h-3 w-3 shrink-0" />
+        <div className="relative mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+          <button
+            type="button"
+            disabled={pending || launchDirectoryPending}
+            aria-label={dt("选择 {{tool}} 工作目录", {
+              tool: toolLabel(app),
+            })}
+            title={launchDirectory ?? dt("用户主目录")}
+            onClick={() => void chooseLaunchDirectory(app)}
+            className="inline-flex min-w-0 items-center gap-1.5 text-[10px] text-white/60 transition-colors hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {launchDirectoryPending ? (
+              <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+            ) : (
+              <FolderOpen className="h-3 w-3 shrink-0" />
+            )}
+            <span>{dt("工作目录")}</span>
+            <span className="max-w-[180px] truncate font-medium text-white/85">
+              {launchDirectoryLabel(launchDirectory)}
+            </span>
+          </button>
+          {TOOL_COMMANDS[app] && (
+            <span
+              className="text-[10px] text-white/55"
+              title={cliToolHint(TOOL_COMMANDS[app])}
+            >
+              {dt("命令行工具 · 终端命令 {{cmd}}", {
+                cmd: TOOL_COMMANDS[app],
+              })}
+            </span>
           )}
-          <span>{dt("工作目录")}</span>
-          <span className="max-w-[180px] truncate font-medium text-white/85">
-            {launchDirectoryLabel(launchDirectory)}
-          </span>
-        </button>
+        </div>
       )}
 
       {codexStatus && (

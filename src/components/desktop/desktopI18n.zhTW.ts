@@ -1200,4 +1200,15 @@ export const DESKTOP_ZH_TW: Record<string, string> = {
   本地模型路由未运行: "本機模型路由未執行",
   "Codex 或 Claude Desktop 的配置存在，但本地协议路由未启动。":
     "Codex 或 Claude Desktop 的設定存在，但本機協定路由未啟動。",
+  "命令行工具 · 终端命令 {{cmd}}": "命令列工具 · 終端機指令 {{cmd}}",
+  "这是命令行工具，安装后不会生成应用图标。点击“启动”即可在终端运行 {{cmd}}。":
+    "這是命令列工具，安裝後不會產生應用程式圖示。點擊「啟動」即可在終端機執行 {{cmd}}。",
+  "也可以直接打开系统终端，输入 {{cmd}} 启动。":
+    "也可以直接開啟系統終端機，輸入 {{cmd}} 啟動。",
+  "macOS 未允许 Meta API 控制“终端”（-1743）。请在“系统设置 → 隐私与安全性 → 自动化”中开启权限。":
+    "macOS 未允許 Meta API 控制「終端機」（-1743）。請在「系統設定 → 隱私權與安全性 → 自動化」中開啟權限。",
+  "为什么安装 Hermes / Claude Code 等工具后，在系统应用里搜不到？":
+    "為什麼安裝 Hermes / Claude Code 等工具後，在系統應用程式裡找不到？",
+  "Hermes、Claude Code、Codex CLI、Gemini CLI、OpenCode 等属于命令行工具，不会生成桌面应用图标。请在元衡中点击“启动”在终端打开，或直接打开系统终端输入对应命令（如 hermes）。":
+    "Hermes、Claude Code、Codex CLI、Gemini CLI、OpenCode 等屬於命令列工具，不會產生桌面應用程式圖示。請在 Meta API 中點擊「啟動」於終端機開啟，或直接開啟系統終端機輸入對應指令（如 hermes）。",
 };

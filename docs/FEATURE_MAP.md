@@ -343,3 +343,5 @@ Codex 升级身份保留：[配置投影](../src-tauri/src/codex_history_routes.
 `modelVendors.ts` 将精确匹配的已知云端品牌及本机识别结果归一到相同展示键；Google/谷歌与本地 Gemini 模型只显示一个 Google 和统一图标。未知同名厂商仍保留 cloud:id，非完整名称不猜归属。源 ID 用于收藏和刷新中的筛选迁移，合并展示不改模型 ID、权限、分组及路由。`ToolModelPicker` 和 `ModelPicker` 共用结果；回归覆盖模型/分组选择、未知厂商、旧收藏取消和云端改名。见[决策记录](../.agents/notes/implemented/bug-fix/2026-11-16-vendor-display-identity.md)。
 
 **桌面推理目录刷新**：[账号查询与条件更新](../src-tauri/src/commands/yuanheng/reasoning_refresh.rs)复用托管账号目录，无需为已知协议的新型号重装。首次 GUI 启动、六小时间隔及原有显式同步投影到工作台/托管 Codex 目录；[本地 Responses 校验](../src-tauri/src/model_reasoning.rs)不静默改写历史请求，不影响直连 API。见[证据与兼容边界](../.agents/notes/implemented/bug-fix/2026-11-19-exact-reasoning-evidence.md)。
+
+**macOS 终端启动与命令行工具指引（2026-12-30）**　[工具与供应商终端](../src-tauri/src/commands/misc.rs)、[Hermes 控制面板](../src-tauri/src/commands/hermes.rs)和[会话恢复](../src-tauri/src/session_manager/terminal/mod.rs)共用系统终端入口。优先打开一次性 `.command` 文件，打开请求失败才回退 AppleScript。Unix 工具启动复用安装路径搜索。工作台、工具管理和[安装及错误提示](../src/components/desktop/toolInstallFeedback.ts)说明命令与应用图标的区别。真实 Terminal.app 已运行模拟命令，权限与验证边界见[决策记录](../.agents/notes/implemented/bug-fix/2026-12-30-macos-terminal-launch-and-cli-guidance.md)。
