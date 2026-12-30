@@ -259,6 +259,7 @@ pub fn safe_checks(report: &YuanhengDiagnosticReport) -> Vec<serde_json::Value> 
                 [
                     "login",
                     "repair_credentials",
+                    "manage_tokens",
                     "repair_tools",
                     "configure_tools",
                 ]
@@ -349,7 +350,7 @@ mod tests {
                 status: "error".into(),
                 title: "Alice secret-group".into(),
                 message: "Bearer token C:\\Users\\Alice".into(),
-                action: None,
+                action: Some("manage_tokens".into()),
             }],
             support_json: None,
             snapshot_id: None,
@@ -359,6 +360,7 @@ mod tests {
             assert!(!json.contains(forbidden));
         }
         assert!(json.contains("tool_credential:codex"));
+        assert!(json.contains("manage_tokens"));
     }
 
     #[test]

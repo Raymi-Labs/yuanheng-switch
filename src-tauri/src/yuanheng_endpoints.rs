@@ -7,6 +7,7 @@ pub(crate) const WEBSITE_URL: &str = "https://meta-api.com";
 pub(crate) const WEBSITE_COOKIE_DOMAIN: &str = "meta-api.com";
 pub(crate) const TOPUP_URL: &str = "https://meta-api.com/console/topup";
 pub(crate) const PULSE_URL: &str = "https://meta-api.com/console/pulse";
+pub(crate) const TOKENS_URL: &str = "https://meta-api.com/console/token";
 pub(crate) const RELEASE_MANIFEST_URL: &str = "https://meta-api.vip/desktop/update/latest.json";
 pub(crate) const COOKIE_DOMAIN: &str = "meta-api.vip";
 
@@ -33,7 +34,7 @@ mod tests {
 
     #[test]
     fn website_pages_share_the_isolated_cookie_origin() {
-        for page in [TOPUP_URL, PULSE_URL] {
+        for page in [TOPUP_URL, PULSE_URL, TOKENS_URL] {
             let url = url::Url::parse(page).unwrap();
             assert_eq!(url.origin().ascii_serialization(), WEBSITE_URL);
             assert_eq!(url.host_str(), Some(WEBSITE_COOKIE_DOMAIN));

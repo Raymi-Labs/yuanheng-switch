@@ -12,6 +12,24 @@ fn replacement_key(user: &str) -> String {
     format!("yuanheng_shared_replacement_{}", fingerprint(user))
 }
 
+fn identity_key(user: &str) -> String {
+    format!("yuanheng_shared_token_id_{}", fingerprint(user))
+}
+
+fn remembered_id(state: &AppState, identity: &str) -> Result<Option<i64>, String> {
+    state
+        .db
+        .get_setting(identity)
+        .map_err(|e| e.to_string())?
+        .map(|id| {
+            id.parse::<i64>()
+                .ok()
+                .filter(|id| *id > 0)
+                .ok_or_else(|| "统一令牌记录异常，请检查本机配置".to_string())
+        })
+        .transpose()
+}
+
 fn routing_groups(groups: &[YuanhengGroupOption], preferred: &str) -> Result<Vec<String>, String> {
     if groups.iter().any(|g| check_wire_group(&g.id).is_err()) {
         return Err("[GROUP_INVALID] 授权分组含无效标识，未创建令牌，请联系管理员核对".into());
@@ -51,24 +69,16 @@ fn shared_token(list: &Value, saved_id: Option<i64>) -> Result<Option<&Value>, S
         .filter(|r| r["name"].as_str() == Some(SHARED_TOKEN_NAME));
     let first = matches.next();
     if matches.next().is_some() {
-        return Err("发现多枚同名统一令牌，请在平台保留一枚后重试；未创建新令牌".into());
+        return Err(token_status::DUPLICATE.into());
     }
     Ok(first)
 }
 
 fn validate_shared_token(row: &Value, now: i64) -> Result<i64, String> {
-    if row["status"].as_i64() != Some(1)
-        || row["expired_time"]
-            .as_i64()
-            .is_some_and(|t| t > 0 && t <= now)
-        || (row["unlimited_quota"].as_bool() != Some(true)
-            && row["remain_quota"].as_i64().unwrap_or(0) <= 0)
-    {
-        return Err("统一令牌已停用、过期或额度不足，请在平台处理；未创建新令牌".into());
-    }
+    token_status::validate(row, now, token_status::TokenKind::Shared)?;
     let config: Value = serde_json::from_str(row["routing_config"].as_str().unwrap_or(""))
-        .map_err(|_| "统一令牌缺少有效的多分组路由，请在平台配置后重试")?;
-    let groups = config["groups"].as_array().ok_or("统一令牌路由格式异常")?;
+        .map_err(|_| token_status::ROUTING)?;
+    let groups = config["groups"].as_array().ok_or(token_status::ROUTING)?;
     let mut seen = BTreeSet::new();
     if groups.is_empty()
         || groups.len() > 100
@@ -78,7 +88,7 @@ fn validate_shared_token(row: &Value, now: i64) -> Result<i64, String> {
         })
         || groups.first().and_then(Value::as_str) != row["group"].as_str()
     {
-        return Err("统一令牌路由配置无效，请在平台核对；未覆盖已有规则".into());
+        return Err(token_status::ROUTING.into());
     }
     row["id"]
         .as_i64()
@@ -134,17 +144,23 @@ async fn token_list(
             .pointer("/data/items")
             .and_then(Value::as_array)
             .ok_or("令牌列表格式异常，未创建凭据")?;
-        if let Some(total) = value.pointer("/data/total").and_then(Value::as_u64) {
+        if rows.len() > 100 {
+            return Err("令牌分页格式异常，未创建凭据".into());
+        }
+        if let Some(total) = value.pointer("/data/total") {
+            let total = total.as_u64().ok_or("令牌总数无效，未创建凭据")?;
             if expected.replace(total).is_some_and(|old| old != total) {
                 return Err("令牌列表已变化，请重新检查".into());
             }
         }
-        if rows
-            .iter()
-            .filter_map(|row| row["id"].as_i64())
-            .any(|id| !seen.insert(id))
-        {
-            return Err("令牌分页记录重复，请重新检查".into());
+        for row in rows {
+            let id = row["id"]
+                .as_i64()
+                .filter(|id| *id > 0 && row["name"].is_string())
+                .ok_or("令牌列表格式异常，未创建凭据")?;
+            if !seen.insert(id) {
+                return Err("令牌分页记录重复，请重新检查".into());
+            }
         }
         items.extend(rows.iter().cloned());
         if rows.len() < 100 {
@@ -199,26 +215,15 @@ async fn obtain_at(
         "yuanheng_token_pending_{:x}",
         Sha256::digest(user.as_bytes())
     );
-    let identity = format!(
-        "yuanheng_shared_token_id_{:x}",
-        Sha256::digest(user.as_bytes())
-    );
-    let saved_id = state
-        .db
-        .get_setting(&identity)
-        .map_err(|e| e.to_string())?
-        .map(|id| {
-            id.parse::<i64>()
-                .map_err(|_| "统一令牌记录异常，请检查本机配置")
-        })
-        .transpose()?;
+    let identity = identity_key(user);
+    let saved_id = remembered_id(state, &identity)?;
     let now = chrono::Utc::now().timestamp();
     let list = token_list(client, origin, cookie, user).await?;
     let id = if let Some(row) = shared_token(&list, saved_id)? {
         validate_shared_token(row, now)?
     } else {
         if saved_id.is_some() && !explicit_recovery {
-            return Err("统一令牌已删除，请在元衡客户端的智能体检中恢复统一令牌".into());
+            return Err(token_status::DELETED.into());
         }
         check_owner(state, cookie, user)?;
         if state
@@ -557,8 +562,92 @@ pub(super) async fn restore_tool_at(
     replace_managed_key(state, &current, &key, verified.0, session.1)
 }
 
-pub(super) fn rejected_check(error: &str) -> YuanhengDiagnosticCheck {
-    let forbidden = error.contains("HTTP 403");
+// One read-only lookup for all rejected credentials in this report. Never
+// call obtain_at here: it may create a token or fetch and persist its key.
+#[derive(Default)]
+pub(super) struct Rejections(Vec<(usize, String, reqwest::StatusCode)>);
+
+impl Rejections {
+    pub(super) fn record(&mut self, index: usize, key: &str, status: reqwest::StatusCode) {
+        self.0.push((index, fingerprint(key), status));
+    }
+
+    pub(super) async fn explain_at(
+        self,
+        state: &AppState,
+        client: &reqwest::Client,
+        origin: &str,
+        session: (&str, &str),
+        checks: &mut [YuanhengDiagnosticCheck],
+    ) -> Result<(), String> {
+        if self.0.is_empty() {
+            return Ok(());
+        }
+        let (cookie, user) = session;
+        check_owner(state, cookie, user)?;
+        let identity = identity_key(user);
+        let saved_id = remembered_id(state, &identity)?;
+        let hash = state
+            .db
+            .get_setting(&format!("{identity}_sha256"))
+            .map_err(|e| e.to_string())?;
+        let receipt = state
+            .db
+            .get_setting(&replacement_key(user))
+            .map_err(|e| e.to_string())?;
+        let list = tokio::time::timeout(
+            std::time::Duration::from_secs(4),
+            token_list(client, origin, cookie, user),
+        )
+        .await
+        .map_err(|_| "令牌列表读取超时")??;
+        check_owner(state, cookie, user)?;
+        if remembered_id(state, &identity)? != saved_id {
+            return Err("统一令牌记录已变化或无法核实".into());
+        }
+        let current = shared_token(&list, saved_id).and_then(|row| {
+            row.map(|r| validate_shared_token(r, chrono::Utc::now().timestamp()))
+                .transpose()
+        });
+        for (index, rejected, status) in self.0 {
+            let check = &mut checks[index];
+            let previous = receipt
+                .as_deref()
+                .and_then(|s| s.split_once(':'))
+                .is_some_and(|(to, from)| Some(to) == hash.as_deref() && from == rejected);
+            if !previous && hash.as_ref().is_some_and(|h| h != &rejected) {
+                // This may be a legacy per-tool key. A different token's state
+                // cannot establish the reason for this rejection.
+                continue;
+            }
+            match &current {
+                Err(reason) => {
+                    check.message = reason.clone();
+                    check.action = Some("manage_tokens".into());
+                }
+                Ok(id)
+                    if status == reqwest::StatusCode::UNAUTHORIZED
+                        && saved_id.is_some()
+                        && (*id != saved_id || previous) =>
+                {
+                    check.message = if id.is_none() {
+                        token_status::DELETED.into()
+                    } else {
+                        "原统一令牌已被替换，可确认同步现有令牌。".into()
+                    };
+                    check.action = Some("repair_credentials".into());
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) const UNCONFIRMED: &str = "凭据未通过认证，请核对令牌状态后重新检查。";
+
+pub(super) fn rejected_check(status: reqwest::StatusCode) -> YuanhengDiagnosticCheck {
+    let forbidden = status == reqwest::StatusCode::FORBIDDEN;
     YuanhengDiagnosticCheck {
         id: "credential".into(),
         status: "warning".into(),
@@ -569,12 +658,12 @@ pub(super) fn rejected_check(error: &str) -> YuanhengDiagnosticCheck {
         }
         .into(),
         message: if forbidden {
-            "请核对分组权限或网关限制；403 不代表令牌过期。工具凭据单独检查；请在平台管理统一令牌的权限与路由。"
+            "请核对分组权限或网关限制；403 不代表令牌过期。工具分组凭据单独检查，正常配置保持不变。"
         } else {
-            "通用凭据未通过认证，请选择有效分组重新配置；正常工具配置保持不变。"
+            UNCONFIRMED
         }
         .into(),
-        action: Some("repair_credentials".into()),
+        action: None,
     }
 }
 
@@ -595,6 +684,8 @@ mod tests {
     #[derive(Clone)]
     struct Fixture {
         posts: Arc<AtomicUsize>,
+        lists: Arc<AtomicUsize>,
+        keys: Arc<AtomicUsize>,
         groups: Value,
         rows: Arc<std::sync::Mutex<Vec<Value>>>,
         unknown: bool,
@@ -614,6 +705,7 @@ mod tests {
         let app = Router::new()
             .route("/api/user/self/groups", get(|State(f): State<Fixture>| async move { Json(f.groups) }))
             .route("/api/token/", get(|State(f): State<Fixture>, Query(q): Query<HashMap<String,String>>| async move {
+                f.lists.fetch_add(1, Ordering::SeqCst);
                 let page: usize = q["p"].parse().unwrap();
                 let rows = f.rows.lock().unwrap();
                 Json(json!({"success":true,"data":{"total": rows.len(),"items": rows.iter().skip((page-1)*100).take(100).cloned().collect::<Vec<_>>()}}))
@@ -625,7 +717,9 @@ mod tests {
                 f.rows.lock().unwrap().push(row);
                 (axum::http::StatusCode::OK, Json(json!({"success":true})))
             }))
-            .route("/api/token/:id/key", get(|axum::extract::Path(id):axum::extract::Path<i64>| async move { Json(json!({"success":true,"data":{"key":if id==9 {"replacement-c"} else {"synthetic"}}})) }))
+            .route("/api/token/:id/key", get(|State(f): State<Fixture>, axum::extract::Path(id):axum::extract::Path<i64>| async move {
+                f.keys.fetch_add(1, Ordering::SeqCst);
+                Json(json!({"success":true,"data":{"key":if id==9 {"replacement-c"} else {"synthetic"}}})) }))
             .route("/v1/models", get(|State(f): State<Fixture>, headers: axum::http::HeaderMap| async move {
                 if headers.get("authorization").and_then(|h|h.to_str().ok()).is_some_and(|v|v.starts_with("Bearer sk-revoked")) {
                     return (axum::http::StatusCode::UNAUTHORIZED, Json(json!({"error":"revoked"})));
@@ -649,6 +743,8 @@ mod tests {
     fn fixture(groups: Value, unknown: bool) -> Fixture {
         Fixture {
             posts: Arc::new(AtomicUsize::new(0)),
+            lists: Default::default(),
+            keys: Default::default(),
             groups,
             rows: Default::default(),
             unknown,
@@ -674,6 +770,137 @@ mod tests {
             .unwrap();
         assert!(read_cached_status(state).unwrap().connected);
     }
+    #[tokio::test]
+    #[serial]
+    async fn diagnostics_share_a_read_only_lookup_and_never_infer_deletion_from_http() {
+        use reqwest::StatusCode;
+        let (_home, state) = super::super::tests::isolated_state();
+        login(&state);
+        let f = fixture(json!({}), false);
+        let server = server(f.clone()).await;
+        let c = client();
+        let identity = identity_key("test-user");
+        state
+            .db
+            .set_setting(&format!("{identity}_sha256"), &fingerprint("shared"))
+            .unwrap();
+        let anonymous = |status| json!({"id":7, "name":"private-rename","status":status, "unlimited_quota":true});
+        let mut valid = anonymous(1);
+        valid["group"] = json!("default");
+        valid["routing_config"] = json!(r#"{"groups":["default"]}"#);
+        let mut replacement = valid.clone();
+        replacement["id"] = json!(8);
+        replacement["name"] = json!(SHARED_TOKEN_NAME);
+        let cases = [
+            (vec![], None, UNCONFIRMED),
+            (
+                vec![anonymous(2)],
+                Some("manage_tokens"),
+                "[TOKEN_DISABLED]",
+            ),
+            (vec![anonymous(3)], Some("manage_tokens"), "[TOKEN_EXPIRED]"),
+            (
+                vec![anonymous(4)],
+                Some("manage_tokens"),
+                "[TOKEN_QUOTA_EXHAUSTED]",
+            ),
+            (
+                vec![anonymous(1)],
+                Some("manage_tokens"),
+                "[TOKEN_ROUTING_INVALID]",
+            ),
+            (
+                vec![
+                    replacement.clone(),
+                    json!({"id":9,"name":SHARED_TOKEN_NAME}),
+                ],
+                Some("manage_tokens"),
+                "[TOKEN_DUPLICATE]",
+            ),
+            (vec![valid], None, UNCONFIRMED),
+            (vec![replacement], Some("repair_credentials"), "已被替换"),
+            (vec![], Some("repair_credentials"), "[TOKEN_DELETED]"),
+        ];
+        for (i, (rows, action, reason)) in cases.into_iter().enumerate() {
+            if i == 1 {
+                state.db.set_setting(&identity, "7").unwrap();
+            }
+            *f.rows.lock().unwrap() = rows.clone();
+            let mut checks = vec![
+                rejected_check(StatusCode::UNAUTHORIZED),
+                rejected_check(StatusCode::UNAUTHORIZED),
+                rejected_check(StatusCode::UNAUTHORIZED),
+                rejected_check(StatusCode::FORBIDDEN),
+            ];
+            checks[1].id = "tool_credential:chatgpt-desktop".into();
+            let mut rejected = Rejections::default();
+            rejected.record(0, "shared", StatusCode::UNAUTHORIZED);
+            rejected.record(1, "shared", StatusCode::UNAUTHORIZED);
+            rejected.record(2, "unrelated", StatusCode::UNAUTHORIZED);
+            rejected.record(3, "shared", StatusCode::FORBIDDEN);
+            rejected
+                .explain_at(
+                    &state,
+                    &c,
+                    &server.origin,
+                    ("session=test", "test-user"),
+                    &mut checks,
+                )
+                .await
+                .unwrap();
+            for check in &checks[..2] {
+                assert_eq!(check.action.as_deref(), action);
+                assert!(check.message.contains(reason));
+                assert!(!check.message.contains("private-rename"));
+            }
+            assert!(checks[2].action.is_none());
+            assert_ne!(checks[3].action.as_deref(), Some("repair_credentials"));
+            assert_eq!(f.lists.load(Ordering::SeqCst), i + 1);
+            assert_eq!(*f.rows.lock().unwrap(), rows);
+        }
+        assert_eq!(f.posts.load(Ordering::SeqCst), 0);
+        assert_eq!(f.keys.load(Ordering::SeqCst), 0);
+        assert_eq!(remembered_id(&state, &identity).unwrap(), Some(7));
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn incomplete_and_stale_lists_never_suggest_recreation() {
+        let (_home, state) = super::super::tests::isolated_state();
+        login(&state);
+        state
+            .db
+            .set_setting(&identity_key("test-user"), "7")
+            .unwrap();
+        let f = fixture(json!({}), false);
+        let server = server(f.clone()).await;
+        let c = client();
+        for (cookie, rows) in [
+            ("session=test", vec![json!({"name":"missing-id"})]),
+            ("session=test", vec![json!({"id":2,"name":"a"}); 2]),
+            ("session=old", vec![]),
+        ] {
+            *f.rows.lock().unwrap() = rows;
+            let mut checks = [rejected_check(reqwest::StatusCode::UNAUTHORIZED)];
+            let mut rejected = Rejections::default();
+            rejected.record(0, "example", reqwest::StatusCode::UNAUTHORIZED);
+            assert!(rejected
+                .explain_at(
+                    &state,
+                    &c,
+                    &server.origin,
+                    (cookie, "test-user"),
+                    &mut checks
+                )
+                .await
+                .is_err());
+            assert!(checks[0].action.is_none());
+        }
+        assert_eq!(f.lists.load(Ordering::SeqCst), 2);
+        assert_eq!(f.keys.load(Ordering::SeqCst), 0);
+        assert_eq!(f.posts.load(Ordering::SeqCst), 0);
+    }
+
     #[tokio::test]
     #[serial]
     async fn unavailable_empty_and_failed_groups_never_create_tokens() {
@@ -1195,7 +1422,9 @@ mod tests {
         let (_home, state) = super::super::tests::isolated_state();
         login(&state);
         let f = fixture(json!({"success":true,"data":{"premium":{}}}), false);
-        *f.rows.lock().unwrap() = vec![json!({"name":"unrelated"}); 100];
+        *f.rows.lock().unwrap() = (100..200)
+            .map(|id| json!({"id":id,"name":"unrelated"}))
+            .collect();
         f.rows.lock().unwrap().push(json!({"id":7,"name":SHARED_TOKEN_NAME,"group":"premium","routing_config":"{\"groups\":[\"premium\"]}","status":1,"unlimited_quota":true}));
         let s = server(f.clone()).await;
         assert!(ensure_at(
@@ -1222,11 +1451,14 @@ mod tests {
     }
     #[test]
     fn forbidden_does_not_claim_expiration_or_break_working_tools() {
-        let check = rejected_check("模型目录鉴权检查失败（HTTP 403）");
+        let check = rejected_check(reqwest::StatusCode::FORBIDDEN);
         assert_eq!(check.status, "warning");
         assert!(check.title.contains("403"));
         assert!(!check.title.contains("失效"));
-        assert!(rejected_check("HTTP 401").title.contains("401"));
+        assert!(check.action.is_none());
+        assert!(rejected_check(reqwest::StatusCode::UNAUTHORIZED)
+            .title
+            .contains("401"));
     }
 
     #[tokio::test]

@@ -2,6 +2,7 @@ import {
   classifyRecovery,
   recoveryEvent,
   recoveryText,
+  recoveryTitle,
 } from "./desktopRecovery";
 import { toast as sonnerToast } from "sonner";
 import i18n from "i18next";
@@ -20,7 +21,11 @@ const error = (
     .join("\n");
   const context = getFeedbackContext();
   const scope = context.scope;
-  const rule = feedbackTool === "multiple" ? undefined : classifyRecovery(text);
+  // Token management is account-wide. A batch can offer it while keeping all
+  // per-tool results visible. Tool-specific repairs still require one target.
+  const matched = classifyRecovery(text);
+  const batch = feedbackTool === "multiple";
+  const rule = batch && matched?.[2] !== "tokens" ? undefined : matched;
   const tool =
     feedbackTool ??
     (context.view === "voiceClone" ? "voiceClone" : context.tool);
@@ -44,7 +49,7 @@ const error = (
             if (getFeedbackContext().scope !== scope) return;
             window.dispatchEvent(
               new CustomEvent(recoveryEvent, {
-                detail: { action: rule[2], scope, tool },
+                detail: { action: rule[2], scope, tool, ruleId: rule[0] },
               }),
             );
           },
@@ -58,11 +63,16 @@ const error = (
       ),
   };
   const headline =
-    rule && (recovery || rule[2] === "feedback" || rule[2] === "detect")
-      ? recoveryText(rule[0].replace(".", "_"), rule[3])
-      : message;
+    batch && typeof message === "string"
+      ? message.replace(/\[TOKEN_[A-Z_]+\]\s*/g, "")
+      : rule && (recovery || rule[2] === "feedback" || rule[2] === "detect")
+        ? recoveryTitle(rule)
+        : message;
   return sonnerToast.error(headline, {
     ...options,
+    ...(recovery && (rule?.[2] === "tokens" || rule?.[2] === "imageTokens")
+      ? { description: undefined }
+      : {}),
     duration: options?.duration ?? 8000,
     ...(recovery
       ? { action: recovery, cancel: action }

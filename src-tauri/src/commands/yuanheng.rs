@@ -21,6 +21,7 @@ pub use platform_usage::*;
 mod model_catalog;
 mod reasoning;
 mod reasoning_refresh;
+mod token_status;
 pub(crate) use reasoning_refresh::refresh as refresh_managed_reasoning_evidence;
 pub(crate) mod service_tiers;
 pub use media_studio::*;
@@ -73,11 +74,12 @@ use crate::services::ProviderService;
 use crate::store::AppState;
 
 use crate::yuanheng_endpoints::{
-    is_managed_endpoint, API_URL as OPENAI_BASE_URL, BASE_URL, PULSE_URL, TOPUP_URL,
+    is_managed_endpoint, API_URL as OPENAI_BASE_URL, BASE_URL, PULSE_URL, TOKENS_URL, TOPUP_URL,
     WEBSITE_COOKIE_DOMAIN, WEBSITE_URL,
 };
 const TOPUP_WINDOW_LABEL: &str = "yuanheng-topup";
 const PULSE_WINDOW_LABEL: &str = "yuanheng-pulse";
+const TOKENS_WINDOW_LABEL: &str = "yuanheng-tokens";
 const TOPUP_CLOSED_EVENT: &str = "yuanheng-topup-closed";
 pub(crate) const MANAGED_PROVIDER_ID: &str = "yuanheng-managed";
 const MANAGED_PROVIDER_DISPLAY_NAME: &str = "YuanHeng";
@@ -958,10 +960,6 @@ async fn catalog_access_at(
         }
         Err(_) => ("unknown", None),
     })
-}
-
-async fn verify_api_token(client: &reqwest::Client, api_token: &str) -> Result<(), String> {
-    fetch_api_models(client, api_token).await.map(|_| ())
 }
 
 async fn post_json(
@@ -5567,6 +5565,7 @@ async fn diagnose_yuanheng_inner(state: &AppState) -> Result<YuanhengDiagnosticR
         }
     }
 
+    let mut rejections = device_credentials::Rejections::default();
     if api_token.is_empty() {
         checks.push(YuanhengDiagnosticCheck {
             id: "credential".to_string(),
@@ -5598,22 +5597,28 @@ async fn diagnose_yuanheng_inner(state: &AppState) -> Result<YuanhengDiagnosticR
                 action: Some("repair_credentials".into()),
             });
         } else {
-            match verify_api_token(&client, &api_token).await {
-                Ok(()) => checks.push(YuanhengDiagnosticCheck {
+            match catalog_at(&client, BASE_URL, &api_token).await {
+                Ok(_) => checks.push(YuanhengDiagnosticCheck {
                     id: "credential".to_string(),
                     status: "ok".to_string(),
                     title: "API 连接正常".to_string(),
                     message: "本机凭据可访问模型接口。".to_string(),
                     action: None,
                 }),
-                Err(error) if !is_token_rejected(&error) => checks.push(YuanhengDiagnosticCheck {
+                Err(account_http::ReadError::Http(
+                    status @ (reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN),
+                    _,
+                )) => {
+                    rejections.record(checks.len(), &api_token, status);
+                    checks.push(device_credentials::rejected_check(status));
+                }
+                Err(_) => checks.push(YuanhengDiagnosticCheck {
                     id: "credential".to_string(),
                     status: "warning".to_string(),
                     title: "凭据检查暂未完成".to_string(),
                     message: "网络或模型目录响应异常，不能据此认定令牌失效。".to_string(),
                     action: None,
                 }),
-                Err(error) => checks.push(device_credentials::rejected_check(&error)),
             }
         }
     }
@@ -5641,21 +5646,7 @@ async fn diagnose_yuanheng_inner(state: &AppState) -> Result<YuanhengDiagnosticR
                 continue;
             }
         };
-        let result = if let Some(token) = token {
-            if let Some(result) = credential_results.get(&token) {
-                result.clone()
-            } else {
-                let result =
-                    catalog_at(&client, BASE_URL, &token)
-                        .await
-                        .map_err(|error| match error {
-                            account_http::ReadError::Http(status, _) => Some(status),
-                            _ => None,
-                        });
-                credential_results.insert(token, result.clone());
-                result
-            }
-        } else {
+        let Some(token) = token else {
             checks.push(YuanhengDiagnosticCheck {
                 id: format!("tool_credential:{}", tool.app),
                 status: "error".into(),
@@ -5667,6 +5658,24 @@ async fn diagnose_yuanheng_inner(state: &AppState) -> Result<YuanhengDiagnosticR
             credential_attention.insert(tool.app.clone());
             continue;
         };
+        let result = if let Some(result) = credential_results.get(&token) {
+            result.clone()
+        } else {
+            let result = catalog_at(&client, BASE_URL, &token)
+                .await
+                .map_err(|error| match error {
+                    account_http::ReadError::Http(status, _) => Some(status),
+                    _ => None,
+                });
+            credential_results.insert(token.clone(), result.clone());
+            result
+        };
+        if let Err(Some(
+            status @ (reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN),
+        )) = result
+        {
+            rejections.record(checks.len(), &token, status);
+        }
         let (status, message, action) = match result {
             Ok(models)
                 if tool
@@ -5681,11 +5690,9 @@ async fn diagnose_yuanheng_inner(state: &AppState) -> Result<YuanhengDiagnosticR
                 "该工具凭据无法访问所选模型，请重新配置该工具。",
                 Some("repair_tools"),
             ),
-            Err(Some(reqwest::StatusCode::UNAUTHORIZED)) => (
-                "error",
-                "这个工具的元衡凭据已失效，可在客户端恢复统一令牌。",
-                Some("repair_credentials"),
-            ),
+            Err(Some(reqwest::StatusCode::UNAUTHORIZED)) => {
+                ("error", device_credentials::UNCONFIRMED, None)
+            }
             Err(Some(reqwest::StatusCode::FORBIDDEN)) => (
                 "error",
                 "该工具实际使用的分组令牌被拒绝；账号登录正常并不代表工具令牌有效。",
@@ -5703,6 +5710,18 @@ async fn diagnose_yuanheng_inner(state: &AppState) -> Result<YuanhengDiagnosticR
             message: message.to_string(),
             action: action.map(str::to_string),
         });
+    }
+    if checks.iter().any(|c| c.id == "session" && c.status == "ok") {
+        // A failed lookup leaves the non-destructive catalog findings intact.
+        let _ = rejections
+            .explain_at(
+                state,
+                &client,
+                BASE_URL,
+                (&session_cookie, &user_id),
+                &mut checks,
+            )
+            .await;
     }
     let invalid_model_tools: Vec<String> = tool_statuses
         .iter()
@@ -5776,15 +5795,19 @@ async fn diagnose_yuanheng_inner(state: &AppState) -> Result<YuanhengDiagnosticR
         .filter(|item| item.needs_update || credential_attention.contains(&item.app))
         .map(|item| item.app.clone())
         .collect();
-    if !attention_tools.is_empty() {
+    let changed_tools = tool_statuses
+        .iter()
+        .filter(|tool| tool.needs_update)
+        .count();
+    if changed_tools > 0 {
         checks.push(YuanhengDiagnosticCheck {
             id: "tools".to_string(),
             status: "warning".to_string(),
             title: "部分工具配置需要恢复".to_string(),
-            message: format!("检测到 {} 个工具配置发生变化。", attention_tools.len()),
+            message: format!("检测到 {changed_tools} 个工具配置发生变化。"),
             action: Some("repair_tools".to_string()),
         });
-    } else if ready_tools > 0 {
+    } else if ready_tools > 0 && credential_attention.is_empty() {
         checks.push(YuanhengDiagnosticCheck {
             id: "tools".to_string(),
             status: "ok".to_string(),
@@ -5794,7 +5817,7 @@ async fn diagnose_yuanheng_inner(state: &AppState) -> Result<YuanhengDiagnosticR
             ),
             action: None,
         });
-    } else {
+    } else if credential_attention.is_empty() {
         checks.push(YuanhengDiagnosticCheck {
             id: "tools".to_string(),
             status: "warning".to_string(),
@@ -6774,6 +6797,7 @@ pub async fn rotate_yuanheng_device_token(
 async fn open_yuanheng_authenticated_webview(
     app: &AppHandle,
     state: &AppState,
+    expected_user: Option<&str>,
     page_url: &str,
     window_label: &str,
     window_title: &str,
@@ -6789,6 +6813,11 @@ async fn open_yuanheng_authenticated_webview(
     if session_cookie.is_empty() || user_id.is_empty() {
         return Err("元衡登录状态不完整，请重新登录".to_string());
     }
+    if expected_user.is_some_and(|expected| {
+        expected != user_id || connection.user_id.as_deref() != Some(expected)
+    }) {
+        return Err("登录状态已变化，请重新操作".into());
+    }
 
     // All embedded pages stay on new-api. The session cookie is injected only
     // into this isolated WebView; Pulse never receives it or a client secret.
@@ -6801,6 +6830,10 @@ async fn open_yuanheng_authenticated_webview(
     )
     .await?;
     ensure_api_success(&user_value, "元衡登录状态已失效")?;
+    device_credentials::check_owner(state, &session_cookie, &user_id)?;
+    if expected_user.is_some() && parse_auth_response(&user_value)?.1.as_deref() != expected_user {
+        return Err("登录状态已变化，请重新操作".into());
+    }
     let user_data = user_value
         .get("data")
         .and_then(Value::as_object)
@@ -6867,6 +6900,10 @@ async fn open_yuanheng_authenticated_webview(
     .build()
     .map_err(|e| format!("创建{operation_name}窗口失败: {e}"))?;
 
+    if let Err(error) = device_credentials::check_owner(state, &session_cookie, &user_id) {
+        let _ = window.destroy();
+        return Err(error);
+    }
     window.set_cookie(cookie).map_err(|e| e.to_string())?;
     window
         .navigate(target_url)
@@ -6885,6 +6922,7 @@ pub async fn open_yuanheng_topup(
     let opened = open_yuanheng_authenticated_webview(
         &app,
         &state,
+        None,
         TOPUP_URL,
         TOPUP_WINDOW_LABEL,
         "元衡充值",
@@ -6913,6 +6951,7 @@ pub async fn open_yuanheng_pulse(
     open_yuanheng_authenticated_webview(
         &app,
         &state,
+        None,
         PULSE_URL,
         PULSE_WINDOW_LABEL,
         "元衡脉冲",
@@ -6922,13 +6961,35 @@ pub async fn open_yuanheng_pulse(
 }
 
 #[tauri::command]
-pub fn sign_out_yuanheng(app: AppHandle, state: State<'_, AppState>) -> Result<bool, String> {
-    browser_login::invalidate();
-    for label in [TOPUP_WINDOW_LABEL, PULSE_WINDOW_LABEL] {
+pub async fn open_yuanheng_tokens(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    expected_user_id: String,
+) -> Result<bool, String> {
+    open_yuanheng_authenticated_webview(
+        &app,
+        &state,
+        Some(&expected_user_id),
+        TOKENS_URL,
+        TOKENS_WINDOW_LABEL,
+        "令牌管理",
+        "令牌管理",
+    )
+    .await
+}
+
+fn close_account_windows(app: &AppHandle) {
+    for label in [TOPUP_WINDOW_LABEL, PULSE_WINDOW_LABEL, TOKENS_WINDOW_LABEL] {
         if let Some(window) = app.get_webview_window(label) {
             let _ = window.close();
         }
     }
+}
+
+#[tauri::command]
+pub fn sign_out_yuanheng(app: AppHandle, state: State<'_, AppState>) -> Result<bool, String> {
+    browser_login::invalidate();
+    close_account_windows(&app);
     invalidate_yuanheng_session(&state)?;
     Ok(true)
 }
@@ -6939,11 +7000,7 @@ pub async fn disconnect_yuanheng(
     state: State<'_, AppState>,
 ) -> Result<YuanhengDisconnectResult, String> {
     browser_login::invalidate();
-    for label in [TOPUP_WINDOW_LABEL, PULSE_WINDOW_LABEL] {
-        if let Some(window) = app.get_webview_window(label) {
-            let _ = window.close();
-        }
-    }
+    close_account_windows(&app);
     let mut result = disconnect_yuanheng_inner(&state)?;
     if let Err(error) = sync_yuanheng_imagegen(&state, false).await {
         result.warnings.push(format!("图像连接同步未完成：{error}"));

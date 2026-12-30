@@ -1,4 +1,5 @@
 import { toast } from "@/lib/toast";
+import { recoveryEvent } from "@/lib/desktopRecovery";
 import { clearFeedbackErrors, getFeedbackErrors } from "@/lib/errorFeedback";
 import {
   FEEDBACK_OPEN_EVENT,
@@ -84,6 +85,54 @@ describe("feedback toast adapter", () => {
     }
   });
 
+  it("keeps a safe token reason with the failing tool and ignores stale account clicks", () => {
+    const listener = vi.fn();
+    window.addEventListener(recoveryEvent, listener);
+    try {
+      toast.error("读取统一令牌失败: [TOKEN_DISABLED] 统一令牌已停用", {
+        feedbackTool: "chatgpt-desktop",
+        feedbackSource: "configure",
+      });
+      const [title, options] = sonner.error.mock.calls[0] as unknown as [
+        string,
+        {
+          action: { label: string; onClick: () => void };
+          cancel: { label: string };
+        },
+      ];
+      expect(title).toBe("统一令牌已停用");
+      expect(options.action.label).toBe("管理统一令牌");
+      expect(options.cancel.label).toBe("反馈此问题");
+      expect(getFeedbackErrors()[0]).toMatchObject({
+        source: "configure.token.disabled",
+        context: { tool: "chatgpt-desktop" },
+      });
+      options.action.onClick();
+      expect(listener.mock.calls[0][0].detail).toMatchObject({
+        action: "tokens",
+        tool: "chatgpt-desktop",
+        ruleId: "token.disabled",
+      });
+      setAccount("next");
+      options.action.onClick();
+      expect(listener).toHaveBeenCalledOnce();
+    } finally {
+      window.removeEventListener(recoveryEvent, listener);
+    }
+  });
+  it("keeps per-tool results visible when a batch includes a shared token issue", () => {
+    toast.error("Codex：[TOKEN_DISABLED] 统一令牌已停用；DSH：另有冲突", {
+      feedbackTool: "multiple",
+      feedbackSource: "configure",
+    });
+    expect(sonner.error).toHaveBeenCalledWith(
+      "Codex：统一令牌已停用；DSH：另有冲突",
+      expect.objectContaining({
+        action: expect.objectContaining({ label: "管理统一令牌" }),
+      }),
+    );
+    expect(getFeedbackErrors()[0].context?.tool).toBe("multiple");
+  });
   it("preserves existing actions and durations, using only an unused action slot", () => {
     const action = { label: "Retry", onClick: vi.fn() };
     const cancel = { label: "Dismiss", onClick: vi.fn() };

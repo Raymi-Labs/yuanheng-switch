@@ -19,6 +19,7 @@ import {
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   launchTool: vi.fn(),
+  openTokens: vi.fn(),
   getLoopbackProxyCompatibility: vi.fn(),
   navigate: vi.fn(),
   success: vi.fn(),
@@ -41,10 +42,13 @@ function open(
   action: string,
   tool = "codex",
   scope = getFeedbackContext().scope,
+  ruleId?: string,
 ) {
   act(() => {
     window.dispatchEvent(
-      new CustomEvent(recoveryEvent, { detail: { action, scope, tool } }),
+      new CustomEvent(recoveryEvent, {
+        detail: { action, scope, tool, ruleId },
+      }),
     );
   });
 }
@@ -82,6 +86,69 @@ it("never equates a bare network failure, 403 or denied token with a stopped Cor
     "check",
   );
   expect(classifyRecovery("统一令牌已删除")?.[2]).toBe("credentials");
+  expect(classifyRecovery("[TOKEN_DELETED]")?.[2]).toBe("credentials");
+  expect(classifyRecovery("[TOKEN_UNKNOWN]")).toBeUndefined();
+});
+
+it.each([
+  ["TOKEN_DISABLED", "统一令牌已停用", "重新启用"],
+  ["TOKEN_EXPIRED", "统一令牌已过期", "延长有效期"],
+  ["TOKEN_EXPIRY_CHECK", "按本机时间，统一令牌已过期", "本机日期和时间"],
+  ["TOKEN_QUOTA_EXHAUSTED", "统一令牌的独立额度已用完", "账号余额分开计算"],
+  ["TOKEN_STATUS_INVALID", "统一令牌状态异常", "核对令牌状态"],
+  ["TOKEN_DUPLICATE", "发现多枚同名统一令牌", "改名"],
+  ["TOKEN_ROUTING_INVALID", "统一令牌路由配置无效", "多分组路由"],
+  ["IMAGE_TOKEN_DISABLED", "图片令牌已停用", "重新启用"],
+  ["IMAGE_TOKEN_EXPIRED", "图片令牌已过期", "延长有效期"],
+  ["IMAGE_TOKEN_EXPIRY_CHECK", "按本机时间，图片令牌已过期", "本机日期和时间"],
+  [
+    "IMAGE_TOKEN_QUOTA_EXHAUSTED",
+    "图片令牌的独立额度已用完",
+    "账号余额分开计算",
+  ],
+  ["IMAGE_TOKEN_STATUS_INVALID", "图片令牌状态异常", "核对令牌状态"],
+])(
+  "guides %s without rotating or changing a token",
+  async (code, title, hint) => {
+    mount();
+    const rule = classifyRecovery(`读取统一令牌失败: [${code}] private-name`)!;
+    open(rule[2], "chatgpt-desktop", undefined, rule[0]);
+    const dialog = screen.getByRole("dialog", { name: title });
+    expect(dialog).toHaveTextContent(hint);
+    expect(dialog).toHaveTextContent(
+      code.startsWith("IMAGE_") ? "元衡图片 -" : "元衡桌面端 - 统一令牌",
+    );
+    expect(dialog).not.toHaveTextContent("private-name");
+    expect(mocks.openTokens).not.toHaveBeenCalled();
+    mocks.openTokens.mockResolvedValueOnce(true);
+    fireEvent.click(screen.getByRole("button", { name: "前往令牌管理" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(mocks.openTokens).toHaveBeenCalledOnce();
+    expect(mocks.openTokens).toHaveBeenCalledWith("one");
+    expect(mocks.invoke).not.toHaveBeenCalled();
+    expect(mocks.sync).not.toHaveBeenCalled();
+    expect(mocks.success).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps the guidance available if the window fails and drops it on account change", async () => {
+  mount();
+  const old = getFeedbackContext().scope;
+  open("tokens", "codex", old, "imageToken.quota");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  open("tokens", "codex", old, "token.quota");
+  mocks.openTokens.mockRejectedValueOnce(new Error("private-name"));
+  fireEvent.click(screen.getByRole("button", { name: "前往令牌管理" }));
+  await waitFor(() =>
+    expect(mocks.error).toHaveBeenCalledWith(
+      "无法打开令牌管理，请检查网络和登录状态后重试。",
+    ),
+  );
+  expect(screen.getByRole("dialog")).toBeInTheDocument();
+  account("two");
+  open("tokens", "codex", old, "token.quota");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(mocks.openTokens).toHaveBeenCalledOnce();
 });
 it("only opens the correct accordion when navigating; never enables a proxy", async () => {
   mount();

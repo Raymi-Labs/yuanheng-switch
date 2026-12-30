@@ -1,7 +1,50 @@
 import i18n from "i18next";
 
+// Only a known code selects guidance. Never interpolate a platform message,
+// token name or account identifier into the dialog.
+function tokenRule(code: string, hint: keyof typeof tokenHints, title: string) {
+  const image = code.startsWith("IMAGE_TOKEN_");
+  return [
+    `${image ? "imageToken" : "token"}.${hint}`,
+    new RegExp(`\\[${code}\\]`),
+    image ? "imageTokens" : "tokens",
+    title,
+    image ? "管理图片令牌" : "管理统一令牌",
+    hint,
+  ] as const;
+}
+
+const tokenRules = [
+  tokenRule("TOKEN_DISABLED", "disabled", "统一令牌已停用"),
+  tokenRule("TOKEN_EXPIRED", "expired", "统一令牌已过期"),
+  tokenRule("TOKEN_EXPIRY_CHECK", "clock", "按本机时间，统一令牌已过期"),
+  tokenRule("TOKEN_QUOTA_EXHAUSTED", "quota", "统一令牌的独立额度已用完"),
+  tokenRule("TOKEN_STATUS_INVALID", "invalid", "统一令牌状态异常"),
+  tokenRule("TOKEN_DUPLICATE", "duplicate", "发现多枚同名统一令牌"),
+  tokenRule("TOKEN_ROUTING_INVALID", "routing", "统一令牌路由配置无效"),
+  tokenRule("IMAGE_TOKEN_DISABLED", "disabled", "图片令牌已停用"),
+  tokenRule("IMAGE_TOKEN_EXPIRED", "expired", "图片令牌已过期"),
+  tokenRule("IMAGE_TOKEN_EXPIRY_CHECK", "clock", "按本机时间，图片令牌已过期"),
+  tokenRule("IMAGE_TOKEN_QUOTA_EXHAUSTED", "quota", "图片令牌的独立额度已用完"),
+  tokenRule("IMAGE_TOKEN_STATUS_INVALID", "invalid", "图片令牌状态异常"),
+] as const;
+
+const tokenHints = {
+  disabled: "如需继续使用，请重新启用这枚令牌，保存后重试。",
+  expired: "请延长有效期或设为长期有效，保存后重试。",
+  clock: "请先核对本机日期和时间。如果令牌确实已过期，请延长有效期后重试。",
+  quota:
+    "令牌额度与账号余额分开计算。请调高这枚令牌的额度或设为不限额度，保存后重试。",
+  invalid:
+    "请核对令牌状态、有效期和额度。如果信息正常但仍无法使用，请提交反馈。",
+  duplicate: "请确认要使用的令牌，将其余同名令牌改名后重试。",
+  routing:
+    "请检查多分组路由，确保首个分组与令牌分组一致，移除重复项和自动分组后重试。",
+};
+
 // Classifications only produce prompts. They never authorize configuration writes.
 const recoveryRules = [
+  ...tokenRules,
   [
     "core.port",
     /\[CORE_PORT_MISMATCH\]|Core 状态探测失败[^\n]*stage=http [^\n]*status=404\b/,
@@ -39,7 +82,7 @@ const recoveryRules = [
   ],
   [
     "credential.deleted",
-    /统一令牌已删除/,
+    /\[TOKEN_DELETED\]|统一令牌已删除/,
     "credentials",
     "统一令牌已删除",
     "恢复统一令牌",
@@ -145,3 +188,28 @@ export function classifyRecovery(message: string) {
 }
 export const recoveryText = (key: string, fallback: string) =>
   i18n.t(`recovery.${key}`, { defaultValue: fallback });
+
+export function recoveryTitle(rule: RecoveryRule) {
+  return recoveryText(rule[0].replace(".", "_"), rule[3]);
+}
+
+export function tokenGuidance(ruleId?: string) {
+  const rule = tokenRules.find(([id]) => id === ruleId);
+  if (!rule) return;
+  const hint = rule[5];
+  return {
+    action: rule[2],
+    title: recoveryTitle(rule),
+    location:
+      rule[2] === "imageTokens"
+        ? recoveryText(
+            "imageTokenLocation",
+            "请在令牌管理中找到对应图片分组的专用令牌，默认名称以「元衡图片 - 」开头。",
+          )
+        : recoveryText(
+            "tokenLocation",
+            "请在令牌管理中找到「元衡桌面端 - 统一令牌」。如果改过名，请按新名称查找。",
+          ),
+    hint: recoveryText(`tokenHint_${hint}`, tokenHints[hint]),
+  };
+}
