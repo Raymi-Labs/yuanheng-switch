@@ -43,6 +43,10 @@ const guideSections = [
 
 const faq = [
   [
+    "为什么安装 Hermes / Claude Code 等工具后，在系统应用里搜不到？",
+    "Hermes、Claude Code、Codex CLI、Gemini CLI、OpenCode 等属于命令行工具，不会生成桌面应用图标。请在元衡中点击“启动”在终端打开，或直接打开系统终端输入对应命令（如 hermes）。",
+  ],
+  [
     "为什么配置后还不能用？",
     "多数情况是工具尚未重新打开，或当前模型/分组刚刚发生变化。",
   ],

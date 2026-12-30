@@ -652,4 +652,47 @@ describe("FocusToolCard", () => {
     fireEvent.click(retry);
     expect(switcher.retryBootstrap).toHaveBeenCalledTimes(1);
   });
+
+  it("为 Hermes 等 CLI 工具明确提示命令行属性及终端启动命令", () => {
+    const uninstalled = createSwitcher("ready");
+    const { rerender } = render(
+      <FocusToolCard
+        switcher={uninstalled}
+        focusApp="hermes"
+        onOpenTools={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByText(/这是命令行工具，安装后不会生成应用图标/),
+    ).toHaveTextContent("hermes");
+
+    const installed = createSwitcher("ready");
+    installed.rows = ["hermes"];
+    installed.runnableRows = ["hermes"];
+    installed.installedApps = new Set(["hermes"]);
+    installed.models = { hermes: "gpt-5" };
+    installed.statusMap = new Map([
+      [
+        "hermes",
+        {
+          app: "hermes",
+          supported: true,
+          configured: true,
+          needsUpdate: false,
+          model: "gpt-5",
+          group: "pro",
+          recommendedModel: "gpt-5",
+          message: null,
+        },
+      ],
+    ]);
+    rerender(
+      <FocusToolCard
+        switcher={installed}
+        focusApp="hermes"
+        onOpenTools={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("命令行工具 · 终端命令 hermes")).toBeVisible();
+  });
 });

@@ -13,7 +13,11 @@ import {
   isToolLifecycleBusy,
   useToolLifecycleState,
 } from "@/lib/toolLifecycleState";
-import { showToolInstallError } from "./toolInstallFeedback";
+import {
+  cliToolHint,
+  showToolLaunchError,
+  showToolInstallError,
+} from "./toolInstallFeedback";
 import {
   type CodexAccountMode,
   isYuanhengCliTool,
@@ -439,6 +443,9 @@ export function useModelSwitchCenter() {
       await settingsApi.runToolLifecycleAction([command], "install");
       toast.success(
         dt("{{v0}} 安装完成并已验证可运行", { v0: toolLabel(app) }),
+        {
+          description: cliToolHint(command),
+        },
       );
       clearToolInventoryCache();
       await inventory.refetch();
@@ -844,7 +851,11 @@ export function useModelSwitchCenter() {
         const message = extractErrorMessage(error) || dt("启动失败");
         if (app === "chatgpt-desktop" && message.includes("本机绕过环境未确认"))
           markRestartRequired(app);
-        toast.error(message, { feedbackTool: app, feedbackSource: "launch" });
+        showToolLaunchError(
+          message,
+          app,
+          isYuanhengCliTool(app) ? TOOL_COMMANDS[app] : undefined,
+        );
       }
     } finally {
       finishOperation(app, operationId);

@@ -41,7 +41,12 @@ import {
   isToolLifecycleBusy,
   useToolLifecycleState,
 } from "@/lib/toolLifecycleState";
-import { showToolInstallError, toolInstallLabel } from "./toolInstallFeedback";
+import {
+  cliToolHint,
+  showToolLaunchError,
+  showToolInstallError,
+  toolInstallLabel,
+} from "./toolInstallFeedback";
 import { DshUpdateControl } from "./DshUpdateControl";
 import { ToolInstallCancel } from "./ToolInstallCancel";
 import {
@@ -557,6 +562,9 @@ function ToolSetupGridContent({
       await settingsApi.runToolLifecycleAction([command], "install");
       toast.success(
         dt("{{v0}} 安装完成并已验证可运行", { v0: toolLabel(app) }),
+        {
+          description: cliToolHint(command),
+        },
       );
       clearToolInventoryCache();
       await versions.refetch();
@@ -681,7 +689,11 @@ function ToolSetupGridContent({
       const message = extractErrorMessage(error) || dt("启动失败");
       if (app === "chatgpt-desktop" && message.includes("本机绕过环境未确认"))
         markRestartRequired(app);
-      toast.error(message, { feedbackTool: app, feedbackSource: "launch" });
+      showToolLaunchError(
+        message,
+        app,
+        isYuanhengCliTool(app) ? TOOL_COMMANDS[app] : undefined,
+      );
     } finally {
       endAction();
     }
@@ -1120,6 +1132,19 @@ function ToolSetupGridContent({
                     {launchDirectoryLabel(launchDirectory)}
                   </span>
                 </button>
+              )}
+
+              {supportsLaunchDirectory && TOOL_COMMANDS[app] && (
+                <p
+                  className="mt-1.5 text-[10px] leading-4 text-muted-foreground"
+                  title={cliToolHint(TOOL_COMMANDS[app])}
+                >
+                  {installed
+                    ? dt("命令行工具 · 终端命令 {{cmd}}", {
+                        cmd: TOOL_COMMANDS[app],
+                      })
+                    : cliToolHint(TOOL_COMMANDS[app])}
+                </p>
               )}
 
               {app === "claude-desktop" && (

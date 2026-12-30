@@ -15,7 +15,9 @@ pub fn launch_terminal(
     }
 
     match target {
-        "terminal" => launch_macos_terminal(command, cwd),
+        #[cfg(target_os = "macos")]
+        "terminal" => crate::commands::launch_macos_session(&build_shell_command(command, cwd)),
+        #[cfg(target_os = "macos")]
         "iTerm" | "iterm" => launch_iterm(command, cwd),
         "ghostty" => launch_ghostty(command, cwd),
         "kitty" => launch_kitty(command, cwd),
@@ -28,29 +30,6 @@ pub fn launch_terminal(
         "warp" => launch_warp(command, cwd),
         "custom" => launch_custom(command, cwd, custom_config),
         _ => Err(format!("Unsupported terminal target: {target}")),
-    }
-}
-
-fn launch_macos_terminal(command: &str, cwd: Option<&str>) -> Result<(), String> {
-    let full_command = build_shell_command(command, cwd);
-    let escaped = escape_osascript(&full_command);
-    let script = format!(
-        r#"tell application "Terminal"
-    activate
-    do script "{escaped}"
-end tell"#
-    );
-
-    let status = Command::new("osascript")
-        .arg("-e")
-        .arg(script)
-        .status()
-        .map_err(|e| format!("Failed to launch Terminal: {e}"))?;
-
-    if status.success() {
-        Ok(())
-    } else {
-        Err("Terminal command execution failed".to_string())
     }
 }
 
@@ -153,6 +132,7 @@ fn is_executable_file(path: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(target_os = "macos")]
 fn launch_iterm(command: &str, cwd: Option<&str>) -> Result<(), String> {
     let full_command = build_shell_command(command, cwd);
     let escaped = escape_osascript(&full_command);
@@ -167,17 +147,7 @@ fn launch_iterm(command: &str, cwd: Option<&str>) -> Result<(), String> {
 end tell"#
     );
 
-    let status = Command::new("osascript")
-        .arg("-e")
-        .arg(script)
-        .status()
-        .map_err(|e| format!("Failed to launch iTerm: {e}"))?;
-
-    if status.success() {
-        Ok(())
-    } else {
-        Err("iTerm command execution failed".to_string())
-    }
+    crate::commands::run_terminal_osascript(&script, "iTerm2")
 }
 
 fn launch_ghostty(command: &str, cwd: Option<&str>) -> Result<(), String> {
@@ -438,6 +408,7 @@ fn shell_escape(value: &str) -> String {
     format!("'{}'", value.replace('\'', r"'\''"))
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn escape_osascript(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"")
 }

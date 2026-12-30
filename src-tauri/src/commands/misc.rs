@@ -2558,23 +2558,40 @@ fn resolve_path_default(tool: &str) -> Option<std::path::PathBuf> {
 
 /// 保留命令入口（通常是 npm 的软链接），避免 GUI 后台直接执行其 JS 目标时找不到 node。
 #[cfg(not(target_os = "windows"))]
-fn resolve_path_launch_command(tool: &str) -> Option<std::path::PathBuf> {
-    use std::process::Command;
-    let shell = std::env::var("SHELL")
-        .ok()
-        .filter(|s| is_valid_shell(s))
-        .unwrap_or_else(|| "sh".to_string());
-    let flag = default_flag_for_shell(&shell);
-    let out = Command::new(shell)
-        .arg(flag)
-        .arg(format!("command -v {tool}"))
-        .output()
+async fn resolve_path_launch_command(tool: &str) -> Option<PathBuf> {
+    let shell = get_user_shell();
+    let mut probe = tokio::process::Command::new(&shell);
+    probe
+        .arg(default_flag_for_shell(&shell))
+        .arg(format!("command -v {}", shell_single_quote(tool)))
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    // Shell startup files can wait for input or start slow network work.
+    let out = tokio::time::timeout(std::time::Duration::from_secs(3), probe.output())
+        .await
+        .ok()?
         .ok()?;
     if !out.status.success() {
         return None;
     }
-    let raw = decode_command_output(&out.stdout);
-    first_abs_path_line(&raw).map(std::path::PathBuf::from)
+    launch_path_from_output(tool, &decode_command_output(&out.stdout))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn launch_path_from_output(tool: &str, output: &str) -> Option<PathBuf> {
+    // A login banner can itself print executable paths before command -v.
+    output
+        .lines()
+        .rev()
+        .map(|line| Path::new(line.trim()))
+        .find(|path| {
+            path.is_absolute()
+                && path.file_name().is_some_and(|name| name == tool)
+                && path.is_file()
+                && is_executable_file(path)
+        })
+        .map(Path::to_path_buf)
 }
 
 #[cfg(target_os = "windows")]
@@ -2600,8 +2617,74 @@ fn resolve_path_default(tool: &str) -> Option<std::path::PathBuf> {
     std::fs::canonicalize(preferred).ok()
 }
 
+#[cfg(not(target_os = "windows"))]
+async fn resolve_cli_launch_executable(bin_name: &str) -> Option<PathBuf> {
+    resolve_path_launch_command(bin_name).await.or_else(|| {
+        build_tool_search_paths(bin_name)
+            .into_iter()
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join(bin_name))
+            .find(|path| path.is_file() && is_executable_file(path))
+    })
+}
+
+#[cfg(not(target_os = "windows"))]
+fn prepend_unix_path_export(dir: &Path, command: &str) -> String {
+    format!(
+        "PATH={}:\"$PATH\"\nexport PATH\n{command}",
+        shell_single_quote(&dir.to_string_lossy()),
+    )
+}
+
+#[cfg(not(target_os = "windows"))]
+fn build_unix_cli_launch_command(
+    bin_name: &str,
+    args: Option<&str>,
+    resolved: Option<&Path>,
+) -> String {
+    let args_suffix = args
+        .filter(|value| !value.is_empty())
+        .map(|value| format!(" {}", shell_single_quote(value)))
+        .unwrap_or_default();
+
+    let Some(exec_path) = resolved else {
+        return format!("{bin_name}{args_suffix}");
+    };
+
+    let invocation = format!(
+        "{}{}",
+        shell_single_quote(&exec_path.to_string_lossy()),
+        args_suffix
+    );
+    match exec_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        Some(parent) => prepend_unix_path_export(parent, &invocation),
+        None => invocation,
+    }
+}
+
+/// 为 CLI 工具构造启动命令：Unix 下优先解析真实可执行路径并将所在目录加入 `PATH`，
+/// 避免已安装到 `~/.local/bin` 等目录的工具在非登录终端或尚未刷新 `PATH` 时报 `command not found`。
+pub(crate) async fn build_cli_launch_command(bin_name: &str, args: Option<&str>) -> String {
+    #[cfg(not(target_os = "windows"))]
+    {
+        let resolved = resolve_cli_launch_executable(bin_name).await;
+        build_unix_cli_launch_command(bin_name, args, resolved.as_deref())
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        match args.map(str::trim).filter(|value| !value.is_empty()) {
+            Some(args) => format!("{bin_name} {args}"),
+            None => bin_name.to_string(),
+        }
+    }
+}
+
 #[cfg(target_os = "windows")]
-fn resolve_path_launch_command(tool: &str) -> Option<std::path::PathBuf> {
+async fn resolve_path_launch_command(tool: &str) -> Option<std::path::PathBuf> {
     resolve_path_default(tool)
 }
 
@@ -3410,8 +3493,7 @@ pub async fn open_provider_terminal(
     let config = &provider.settings_config;
     let env_vars = extract_env_vars_from_config(config, &app_type);
 
-    // 根据平台启动终端，传入提供商ID用于生成唯一的配置文件名
-    launch_terminal_with_env(env_vars, &providerId, launch_cwd.as_deref())
+    launch_terminal_with_env(env_vars, launch_cwd.as_deref())
         .map_err(|e| format!("启动终端失败: {e}"))?;
 
     Ok(true)
@@ -3847,6 +3929,7 @@ pub async fn launch_tool(
                 );
             }
             let pnpm = resolve_path_launch_command("pnpm")
+                .await
                 .ok_or("所选 DSH 源码需要 pnpm；可清除自选路径后下载安装官方桌面端")?;
             let command = if tool == "dsh" {
                 "pnpm run start:desktop".to_string()
@@ -3869,7 +3952,7 @@ pub async fn launch_tool(
             return Ok(true);
         }
         if tool == "dsh-web" {
-            let executable = resolve_path_launch_command("dsh");
+            let executable = resolve_path_launch_command("dsh").await;
             if executable.is_none() {
                 return Err(
                     "请先安装 DSH 命令行，或为 DSH 选择 deepseek-harness 源码目录，再启动本机 Web"
@@ -3937,8 +4020,19 @@ pub async fn launch_tool(
             None
         };
         let launch_cwd = resolve_tool_launch_cwd(&app, &tool, cwd)?;
-        let codex_executable = resolve_path_launch_command("codex")
+        #[cfg(not(target_os = "windows"))]
+        let codex_executable = resolve_cli_launch_executable("codex")
+            .await
             .unwrap_or_else(|| std::path::PathBuf::from("codex"));
+        #[cfg(target_os = "windows")]
+        let codex_executable = resolve_path_launch_command("codex")
+            .await
+            .unwrap_or_else(|| std::path::PathBuf::from("codex"));
+        #[cfg(not(target_os = "windows"))]
+        let codex_bin_dir = codex_executable
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .map(std::path::Path::to_path_buf);
         let endpoint =
             crate::services::codex_session_bridge::ensure_codex_session_bridge(codex_executable)
                 .await?;
@@ -3948,6 +4042,11 @@ pub async fn launch_tool(
                 speed_token.as_deref(),
             ),
         );
+        #[cfg(not(target_os = "windows"))]
+        let command = match codex_bin_dir.as_deref() {
+            Some(dir) => prepend_unix_path_export(dir, &command),
+            None => command,
+        };
         tokio::task::spawn_blocking(move || {
             launch_terminal_running(&command, "tool_codex", Some(&launch_cwd))
         })
@@ -3957,8 +4056,10 @@ pub async fn launch_tool(
     }
     let command = tool_command(&tool).ok_or_else(|| format!("不支持的 AI 工具: {tool}"))?;
     let launch_cwd = resolve_tool_launch_cwd(&app, &tool, cwd)?;
+    let launch_label = format!("tool_{tool}");
+    let resolved_command = build_cli_launch_command(command, None).await;
     tokio::task::spawn_blocking(move || {
-        launch_terminal_running(command, &format!("tool_{tool}"), Some(&launch_cwd))
+        launch_terminal_running(&resolved_command, &launch_label, Some(&launch_cwd))
     })
     .await
     .map_err(|e| format!("AI 工具启动任务执行失败: {e}"))??;
@@ -4058,134 +4159,120 @@ fn resolve_launch_cwd(cwd: Option<String>) -> Result<Option<PathBuf>, String> {
     Ok(Some(resolved))
 }
 
-/// 创建临时配置文件并启动 claude 终端
-/// 使用 --settings 参数传入提供商特定的 API 配置
+/// Close the write handle before handing the path to a terminal. Until launch
+/// succeeds, TempPath owns cleanup, including failures in nested launchers.
+fn with_terminal_file(
+    suffix: &str,
+    contents: &str,
+    launch: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    use std::io::Write;
+
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("yuanheng_switch_").suffix(suffix);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if suffix == ".json" { 0o600 } else { 0o700 };
+        builder.permissions(std::fs::Permissions::from_mode(mode));
+    }
+    let mut file = builder
+        .tempfile()
+        .map_err(|e| format!("创建终端临时文件失败: {e}"))?;
+    file.write_all(contents.as_bytes())
+        .map_err(|e| format!("写入终端临时文件失败: {e}"))?;
+    let mut path = file.into_temp_path();
+    launch(&path)?;
+    // The terminal reads asynchronously and removes its own files.
+    path.disable_cleanup(true);
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn with_unix_terminal_script(
+    body: &str,
+    launch: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let suffix = if cfg!(target_os = "macos") {
+        ".command"
+    } else {
+        ".sh"
+    };
+    // The shell already has an open handle. Unlink before running a long-lived
+    // CLI or exec, which would skip an EXIT trap and leave a ticket on disk.
+    let script = format!("#!/bin/sh\n/bin/rm -f -- \"$0\"\n{body}\n");
+    with_terminal_file(suffix, &script, launch)
+}
+
 fn launch_terminal_with_env(
     env_vars: Vec<(String, String)>,
-    provider_id: &str,
     cwd: Option<&Path>,
 ) -> Result<(), String> {
-    let temp_dir = std::env::temp_dir();
-    let config_file = temp_dir.join(format!(
-        "claude_{}_{}.json",
-        provider_id,
-        std::process::id()
-    ));
-
-    // 创建并写入配置文件
-    write_claude_config(&config_file, &env_vars)?;
-
-    #[cfg(target_os = "macos")]
-    {
-        launch_macos_terminal(&config_file, cwd)?;
-        Ok(())
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        launch_linux_terminal(&config_file, cwd)?;
-        Ok(())
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        launch_windows_terminal(&temp_dir, &config_file, cwd)?;
-        Ok(())
-    }
-
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    Err("不支持的操作系统".to_string())
+    let env: HashMap<_, _> = env_vars.into_iter().collect();
+    let config = serde_json::json!({ "env": env }).to_string();
+    with_terminal_file(".json", &config, |config_file| {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let body = provider_terminal_script(&get_user_shell(), config_file, cwd);
+            with_unix_terminal_script(&body, launch_preferred_terminal)
+        }
+        #[cfg(target_os = "windows")]
+        {
+            launch_windows_terminal(config_file, cwd)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+        Err("不支持的操作系统".to_string())
+    })
 }
 
-/// 写入 claude 配置文件
-fn write_claude_config(
-    config_file: &std::path::Path,
-    env_vars: &[(String, String)],
-) -> Result<(), String> {
-    let mut config_obj = serde_json::Map::new();
-    let mut env_obj = serde_json::Map::new();
-
-    for (key, value) in env_vars {
-        env_obj.insert(key.clone(), serde_json::Value::String(value.clone()));
-    }
-
-    config_obj.insert("env".to_string(), serde_json::Value::Object(env_obj));
-
-    let config_json =
-        serde_json::to_string_pretty(&config_obj).map_err(|e| format!("序列化配置失败: {e}"))?;
-
-    std::fs::write(config_file, config_json).map_err(|e| format!("写入配置文件失败: {e}"))
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn provider_terminal_script(shell: &str, config_file: &Path, cwd: Option<&Path>) -> String {
+    let config_path = config_file.to_string_lossy();
+    let quoted_config_path = shell_single_quote(&config_path);
+    let provider_command = build_provider_command_line(shell, &config_path, cwd);
+    let final_cd_command = build_final_shell_cd_command(shell, cwd);
+    let exec_line = build_exec_line(shell, cwd);
+    format!(
+        r#"cleanup() {{
+    /bin/rm -f -- {quoted_config_path}
+}}
+trap cleanup EXIT
+echo "Using provider-specific claude config:"
+echo {quoted_config_path}
+{provider_command}
+cleanup
+trap - EXIT
+{final_cd_command}
+{exec_line}"#
+    )
 }
 
-/// macOS: 根据用户首选终端启动
 #[cfg(target_os = "macos")]
-fn launch_macos_terminal(config_file: &std::path::Path, cwd: Option<&Path>) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-
+fn launch_preferred_terminal(script_file: &Path) -> Result<(), String> {
     let preferred = crate::settings::get_preferred_terminal();
     let terminal = preferred.as_deref().unwrap_or("terminal");
-
-    let shell = get_user_shell();
-    let exec_line = build_exec_line(&shell, cwd);
-    let final_cd_command = build_final_shell_cd_command(&shell, cwd);
-
-    let temp_dir = std::env::temp_dir();
-    let script_file = temp_dir.join(format!(
-        "yuanheng_switch_launcher_{}.sh",
-        std::process::id()
-    ));
-    let config_path = config_file.to_string_lossy();
-    let provider_command = build_provider_command_line(&shell, &config_path, cwd);
-
-    // Write the shell script to a temp file
-    // 脚本使用 POSIX sh 语法确保可移植性，exec 行切换到用户交互式 shell
-    let script_content = format!(
-        r#"#!/usr/bin/env sh
-trap 'rm -f "{config_path}" "{script_file}"' EXIT
-echo "Using provider-specific claude config:"
-echo "{config_path}"
-{provider_command}
-{final_cd_command}
-{exec_line}
-"#,
-        config_path = config_path,
-        script_file = script_file.display(),
-        provider_command = provider_command,
-        final_cd_command = final_cd_command,
-        exec_line = exec_line,
-    );
-
-    std::fs::write(&script_file, &script_content).map_err(|e| format!("写入启动脚本失败: {e}"))?;
-
-    // Make script executable
-    std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o755))
-        .map_err(|e| format!("设置脚本权限失败: {e}"))?;
-
-    // Try the preferred terminal first, fall back to Terminal.app if it fails
-    // Note: Kitty doesn't need the -e flag, others do
     let result = match terminal {
-        "iterm2" => launch_macos_iterm2(&script_file),
-        "warp" => launch_macos_warp(&script_file),
-        "alacritty" => launch_macos_open_app("Alacritty", &script_file, true),
-        "kitty" => launch_macos_open_app("kitty", &script_file, false),
-        "ghostty" => launch_macos_ghostty(&script_file),
-        "otty" => launch_macos_otty(&script_file),
-        "wezterm" => launch_macos_open_app("WezTerm", &script_file, true),
-        "kaku" => launch_macos_open_app("Kaku", &script_file, true),
-        _ => launch_macos_terminal_app(&script_file),
+        "iterm2" => launch_macos_iterm2(script_file),
+        "warp" => launch_macos_warp(script_file),
+        "alacritty" => launch_macos_open_app("Alacritty", script_file, true),
+        "kitty" => launch_macos_open_app("kitty", script_file, false),
+        "ghostty" => launch_macos_ghostty(script_file),
+        "otty" => launch_macos_otty(script_file),
+        "wezterm" => launch_macos_open_app("WezTerm", script_file, true),
+        "kaku" => launch_macos_open_app("Kaku", script_file, true),
+        _ => return launch_macos_terminal_app(script_file),
     };
+    result.or_else(|err| {
+        log::warn!("首选终端 {terminal} 启动失败，回退到 Terminal.app: {err}");
+        launch_macos_terminal_app(script_file)
+    })
+}
 
-    // If preferred terminal fails and it's not the default, try Terminal.app as fallback
-    if result.is_err() && terminal != "terminal" {
-        log::warn!(
-            "首选终端 {} 启动失败，回退到 Terminal.app: {:?}",
-            terminal,
-            result.as_ref().err()
-        );
-        return launch_macos_terminal_app(&script_file);
-    }
-
-    result
+#[cfg(target_os = "macos")]
+pub(crate) fn launch_macos_session(full_command: &str) -> Result<(), String> {
+    let shell = shell_single_quote(&get_user_shell());
+    let body = format!("{full_command}\nexec {shell} -i");
+    with_unix_terminal_script(&body, launch_macos_terminal_app)
 }
 
 /// Escape a value as an AppleScript string literal.
@@ -4234,12 +4321,40 @@ end tell"#,
     )
 }
 
+#[cfg(target_os = "macos")]
+fn is_macos_apple_events_denied(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    stderr.contains("-1743")
+        || lower.contains("erraeeventnotpermitted")
+        || lower.contains("not authorized to send apple events")
+        || stderr.contains("未获得授权将Apple事件发送给")
+        || stderr.contains("未獲授權將 Apple 事件傳送給")
+}
+
+#[cfg(target_os = "macos")]
+fn format_terminal_osascript_error(
+    terminal_label: &str,
+    exit_code: Option<i32>,
+    stderr: &str,
+) -> String {
+    let trimmed = stderr.trim();
+    if is_macos_apple_events_denied(trimmed) {
+        return format!(
+            "[MACOS_TERMINAL_AUTOMATION] 无法通过 Apple 事件控制 {terminal_label}（错误 -1743）。请在 macOS「系统设置 → 隐私与安全性 → 自动化」中允许 Meta API 控制 {terminal_label}。"
+        );
+    }
+    format!("{terminal_label} 执行失败 (exit code: {exit_code:?}): {trimmed}")
+}
+
 /// Run AppleScript through `osascript -e` with shared error handling.
 #[cfg(target_os = "macos")]
-fn run_terminal_osascript(applescript: &str, terminal_label: &str) -> Result<(), String> {
+pub(crate) fn run_terminal_osascript(
+    applescript: &str,
+    terminal_label: &str,
+) -> Result<(), String> {
     use std::process::Command;
 
-    let output = Command::new("osascript")
+    let output = Command::new("/usr/bin/osascript")
         .arg("-e")
         .arg(applescript)
         .output()
@@ -4247,23 +4362,66 @@ fn run_terminal_osascript(applescript: &str, terminal_label: &str) -> Result<(),
 
     if !output.status.success() {
         let stderr = decode_command_output(&output.stderr);
-        return Err(format!(
-            "{terminal_label} 执行失败 (exit code: {:?}): {}",
+        return Err(format_terminal_osascript_error(
+            terminal_label,
             output.status.code(),
-            stderr
+            &stderr,
         ));
     }
 
     Ok(())
 }
 
-/// macOS: Terminal.app
+#[cfg(target_os = "macos")]
+fn launch_macos_terminal_via_open(script_file: &Path) -> Result<(), String> {
+    let output = std::process::Command::new("/usr/bin/open")
+        .args(["-b", "com.apple.Terminal"])
+        .arg(script_file)
+        .output()
+        .map_err(|e| format!("调用 open 启动 Terminal.app 失败: {e}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "打开 Terminal.app 失败: {}",
+            decode_command_output(&output.stderr).trim()
+        ))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn launch_macos_terminal_app_with<O, A>(
+    script_file: &std::path::Path,
+    open_launcher: O,
+    applescript_launcher: A,
+) -> Result<(), String>
+where
+    O: FnOnce(&std::path::Path) -> Result<(), String>,
+    A: FnOnce(&std::path::Path) -> Result<(), String>,
+{
+    match open_launcher(script_file) {
+        Ok(()) => Ok(()),
+        Err(open_error) => {
+            log::warn!(
+                "Terminal.app LaunchServices (.command) 启动失败，回退到 AppleScript: {open_error}"
+            );
+            applescript_launcher(script_file).map_err(|applescript_error| {
+                if applescript_error.contains("[MACOS_TERMINAL_AUTOMATION]") {
+                    applescript_error
+                } else {
+                    format!("{applescript_error}（LaunchServices 原因: {open_error}）")
+                }
+            })
+        }
+    }
+}
+
+/// macOS: Terminal.app（优先 LaunchServices `.command` 免 AppleEvents 授权，失败回退 AppleScript）
 #[cfg(target_os = "macos")]
 fn launch_macos_terminal_app(script_file: &std::path::Path) -> Result<(), String> {
-    run_terminal_osascript(
-        &build_macos_terminal_applescript(script_file),
-        "Terminal.app",
-    )
+    launch_macos_terminal_app_with(script_file, launch_macos_terminal_via_open, |path| {
+        run_terminal_osascript(&build_macos_terminal_applescript(path), "Terminal.app")
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -4463,66 +4621,35 @@ fn launch_macos_open_app(
 
 #[cfg(target_os = "macos")]
 fn launch_macos_warp(script_file: &std::path::Path) -> Result<(), String> {
-    use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
-    use std::process::Command;
-
-    let mut cmd = Command::new("open");
-    cmd.arg("-a").arg("Warp");
-
-    // Warp URI scheme cannot work well with script_file, because:
-    //
-    // 1. script_file's name ends up with .sh, so Warp would open the file rather than execute it
-    // 2. script_file has no execution permission, so we need to add one more indirection
-    let mut second_script_file = tempfile::Builder::new()
-        .disable_cleanup(true)
-        .permissions(std::fs::Permissions::from_mode(0o755))
-        .tempfile()
-        .map_err(|e| format!("Failed to create temporary script file: {e}"))?;
-
-    writeln!(
-        &mut second_script_file,
-        r#"#!/usr/bin/env sh
-
-        rm -- "$0"
-
-        exec sh {quoted_script}
-        "#,
-        quoted_script = shell_single_quote(&script_file.to_string_lossy()),
-    )
-    .map_err(|e| format!("Failed to write to temporary script file for Warp: {e}"))?;
-
-    let mut warp_url = url::Url::parse("warp://action/new_tab").unwrap();
-    warp_url
-        .query_pairs_mut()
-        .append_pair("path", &second_script_file.path().to_string_lossy());
-    let warp_url = warp_url.to_string();
-    cmd.arg(warp_url);
-
-    let output = cmd.output().map_err(|e| format!("启动 Warp 失败: {e}"))?;
-    if !output.status.success() {
-        let stderr = decode_command_output(&output.stderr);
-        return Err(format!(
-            "Warp 启动失败 (exit code: {:?}): {}",
-            output.status.code(),
-            stderr
-        ));
-    }
-
-    Ok(())
+    // Warp needs an extensionless executable as its new-tab path.
+    let wrapper = format!(
+        "#!/bin/sh\n/bin/rm -f -- \"$0\"\nexec /bin/sh {}\n",
+        shell_single_quote(&script_file.to_string_lossy())
+    );
+    with_terminal_file("", &wrapper, |path| {
+        let mut url = url::Url::parse("warp://action/new_tab").unwrap();
+        url.query_pairs_mut()
+            .append_pair("path", &path.to_string_lossy());
+        let output = std::process::Command::new("/usr/bin/open")
+            .args(["-a", "Warp", url.as_str()])
+            .output()
+            .map_err(|e| format!("启动 Warp 失败: {e}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "Warp 启动失败: {}",
+                decode_command_output(&output.stderr)
+            ));
+        }
+        Ok(())
+    })
 }
 
 /// Linux: 根据用户首选终端启动
 #[cfg(target_os = "linux")]
-fn launch_linux_terminal(config_file: &std::path::Path, cwd: Option<&Path>) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
+fn launch_preferred_terminal(script_file: &Path) -> Result<(), String> {
     use std::process::Command;
 
     let preferred = crate::settings::get_preferred_terminal();
-
-    let shell = get_user_shell();
-    let exec_line = build_exec_line(&shell, cwd);
-    let final_cd_command = build_final_shell_cd_command(&shell, cwd);
 
     // Default terminal list with their arguments
     let default_terminals = [
@@ -4535,36 +4662,6 @@ fn launch_linux_terminal(config_file: &std::path::Path, cwd: Option<&Path>) -> R
         ("kitty", vec!["-e"]),
         ("ghostty", vec!["-e"]),
     ];
-
-    // Create temp script file
-    let temp_dir = std::env::temp_dir();
-    let script_file = temp_dir.join(format!(
-        "yuanheng_switch_launcher_{}.sh",
-        std::process::id()
-    ));
-    let config_path = config_file.to_string_lossy();
-    let provider_command = build_provider_command_line(&shell, &config_path, cwd);
-
-    let script_content = format!(
-        r#"#!/usr/bin/env sh
-trap 'rm -f "{config_path}" "{script_file}"' EXIT
-echo "Using provider-specific claude config:"
-echo "{config_path}"
-{provider_command}
-{final_cd_command}
-{exec_line}
-"#,
-        config_path = config_path,
-        script_file = script_file.display(),
-        provider_command = provider_command,
-        final_cd_command = final_cd_command,
-        exec_line = exec_line,
-    );
-
-    std::fs::write(&script_file, &script_content).map_err(|e| format!("写入启动脚本失败: {e}"))?;
-
-    std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o755))
-        .map_err(|e| format!("设置脚本权限失败: {e}"))?;
 
     // Build terminal list: preferred terminal first (if specified), then defaults
     let terminals_to_try: Vec<(&str, Vec<&str>)> = if let Some(ref pref) = preferred {
@@ -4603,7 +4700,7 @@ echo "{config_path}"
             let result = Command::new(terminal)
                 .args(&args)
                 .arg("sh")
-                .arg(script_file.to_string_lossy().as_ref())
+                .arg(script_file)
                 .spawn();
 
             match result {
@@ -4615,9 +4712,6 @@ echo "{config_path}"
         }
     }
 
-    // Clean up on failure
-    let _ = std::fs::remove_file(&script_file);
-    let _ = std::fs::remove_file(config_file);
     Err(last_error)
 }
 
@@ -4634,15 +4728,7 @@ fn which_command(cmd: &str) -> bool {
 
 /// Windows: 根据用户首选终端启动
 #[cfg(target_os = "windows")]
-fn launch_windows_terminal(
-    temp_dir: &std::path::Path,
-    config_file: &std::path::Path,
-    cwd: Option<&Path>,
-) -> Result<(), String> {
-    let preferred = crate::settings::get_preferred_terminal();
-    let terminal = preferred.as_deref().unwrap_or("cmd");
-
-    let bat_file = temp_dir.join(format!("yuanheng_switch_claude_{}.bat", std::process::id()));
+fn launch_windows_terminal(config_file: &Path, cwd: Option<&Path>) -> Result<(), String> {
     let config_path_for_batch = escape_windows_batch_value(&config_file.to_string_lossy());
     let cwd_command = build_windows_cwd_command(cwd);
 
@@ -4651,7 +4737,7 @@ fn launch_windows_terminal(
 {cwd_command}
 echo Using provider-specific claude config:
 echo {}
-claude --settings \"{}\"
+call claude --settings \"{}\"
 del \"{}\" >nul 2>&1
 del \"%~f0\" >nul 2>&1
 ",
@@ -4661,10 +4747,15 @@ del \"%~f0\" >nul 2>&1
         cwd_command = cwd_command,
     );
 
-    std::fs::write(&bat_file, &content).map_err(|e| format!("写入批处理文件失败: {e}"))?;
+    with_terminal_file(".bat", &content, launch_windows_batch)
+}
 
+#[cfg(target_os = "windows")]
+fn launch_windows_batch(bat_file: &Path) -> Result<(), String> {
+    let preferred = crate::settings::get_preferred_terminal();
+    let terminal = preferred.as_deref().unwrap_or("cmd");
     let bat_path = bat_file.to_string_lossy();
-    let ps_cmd = format!("& '{}'", bat_path);
+    let ps_cmd = format!("& '{}'", bat_path.replace('\'', "''"));
 
     // Try the preferred terminal first
     let result = match terminal {
@@ -4778,187 +4869,31 @@ pub(crate) fn launch_terminal_running(
     label: &str,
     cwd: Option<&Path>,
 ) -> Result<(), String> {
-    let temp_dir = std::env::temp_dir();
-    let pid = std::process::id();
-
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let (script_file, script_content) = {
-        let file = temp_dir.join(format!("yuanheng_switch_{}_{}.sh", label, pid));
+    {
         let cwd_command = build_unix_cwd_command(cwd);
-        let content = format!(
-            r#"#!/usr/bin/env sh
-trap 'rm -f "{script_path}"' EXIT
-echo "[yuanheng-switch] Starting: {label}"
+        let body = format!(
+            r#"echo "[yuanheng-switch] Starting: {label}"
 echo ""
-{cwd_command}{cmd}
+{cwd_command}{command_line}
 echo ""
 echo "[yuanheng-switch] Command exited. Press Enter to close."
-read -r _
-"#,
-            script_path = file.display(),
-            label = label,
-            cwd_command = cwd_command,
-            cmd = command_line,
+read -r _"#
         );
-        (file, content)
-    };
-
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::unix::fs::PermissionsExt;
-
-        std::fs::write(&script_file, &script_content)
-            .map_err(|e| format!("写入启动脚本失败: {e}"))?;
-        std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| format!("设置脚本权限失败: {e}"))?;
-
-        let preferred = crate::settings::get_preferred_terminal();
-        let terminal = preferred.as_deref().unwrap_or("terminal");
-
-        let result = match terminal {
-            "iterm2" => launch_macos_iterm2(&script_file),
-            "warp" => launch_macos_warp(&script_file),
-            "alacritty" => launch_macos_open_app("Alacritty", &script_file, true),
-            "kitty" => launch_macos_open_app("kitty", &script_file, false),
-            "ghostty" => launch_macos_ghostty(&script_file),
-            "otty" => launch_macos_otty(&script_file),
-            "wezterm" => launch_macos_open_app("WezTerm", &script_file, true),
-            "kaku" => launch_macos_open_app("Kaku", &script_file, true),
-            _ => launch_macos_terminal_app(&script_file),
-        };
-
-        if result.is_err() && terminal != "terminal" {
-            log::warn!(
-                "首选终端 {} 启动失败，回退到 Terminal.app: {:?}",
-                terminal,
-                result.as_ref().err()
-            );
-            return launch_macos_terminal_app(&script_file);
-        }
-        result
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        use std::process::Command;
-
-        std::fs::write(&script_file, &script_content)
-            .map_err(|e| format!("写入启动脚本失败: {e}"))?;
-        std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| format!("设置脚本权限失败: {e}"))?;
-
-        let preferred = crate::settings::get_preferred_terminal();
-        let default_terminals = [
-            ("gnome-terminal", vec!["--"]),
-            ("konsole", vec!["-e"]),
-            ("xfce4-terminal", vec!["-e"]),
-            ("mate-terminal", vec!["--"]),
-            ("lxterminal", vec!["-e"]),
-            ("alacritty", vec!["-e"]),
-            ("kitty", vec!["-e"]),
-            ("ghostty", vec!["-e"]),
-        ];
-
-        let terminals_to_try: Vec<(&str, Vec<&str>)> = if let Some(ref pref) = preferred {
-            let pref_args = default_terminals
-                .iter()
-                .find(|(name, _)| *name == pref.as_str())
-                .map(|(_, args)| args.to_vec())
-                .unwrap_or_else(|| vec!["-e"]);
-            let mut list = vec![(pref.as_str(), pref_args)];
-            for (name, args) in &default_terminals {
-                if *name != pref.as_str() {
-                    list.push((*name, args.to_vec()));
-                }
-            }
-            list
-        } else {
-            default_terminals
-                .iter()
-                .map(|(name, args)| (*name, args.to_vec()))
-                .collect()
-        };
-
-        let mut last_error = String::from("未找到可用的终端");
-
-        for (terminal, args) in terminals_to_try {
-            let terminal_exists = which_command(terminal)
-                || ["/usr/bin", "/bin", "/usr/local/bin"]
-                    .iter()
-                    .any(|dir| std::path::Path::new(&format!("{}/{}", dir, terminal)).exists());
-
-            if terminal_exists {
-                let spawn_result = Command::new(terminal)
-                    .args(&args)
-                    .arg("sh")
-                    .arg(script_file.to_string_lossy().as_ref())
-                    .spawn();
-                match spawn_result {
-                    Ok(_) => return Ok(()),
-                    Err(e) => {
-                        last_error = format!("执行 {} 失败: {}", terminal, e);
-                    }
-                }
-            }
-        }
-
-        let _ = std::fs::remove_file(&script_file);
-        Err(last_error)
+        with_unix_terminal_script(&body, launch_preferred_terminal)
     }
 
     #[cfg(target_os = "windows")]
     {
-        let preferred = crate::settings::get_preferred_terminal();
-        let terminal = preferred.as_deref().unwrap_or("cmd");
-
-        let bat_file = temp_dir.join(format!("yuanheng_switch_{}_{}.bat", label, pid));
         let cwd_command = build_windows_cwd_command(cwd);
         let content = format!(
-            "@echo off\r\necho [yuanheng-switch] Starting: {label}\r\necho.\r\n{cwd_command}{cmd}\r\necho.\r\necho [yuanheng-switch] Command exited. Press any key to close.\r\npause >nul\r\ndel \"%~f0\" >nul 2>&1\r\n",
-            label = label,
-            cwd_command = cwd_command,
-            cmd = command_line,
+            "@echo off\r\necho [yuanheng-switch] Starting: {label}\r\necho.\r\n{cwd_command}{command_line}\r\necho.\r\necho [yuanheng-switch] Command exited. Press any key to close.\r\npause >nul\r\ndel \"%~f0\" >nul 2>&1\r\n"
         );
-        std::fs::write(&bat_file, &content).map_err(|e| format!("写入批处理文件失败: {e}"))?;
-
-        let bat_path = bat_file.to_string_lossy();
-        let ps_cmd = format!("& '{}'", bat_path);
-
-        let result = match terminal {
-            "powershell" => run_windows_start_command(
-                &["powershell", "-NoExit", "-Command", &ps_cmd],
-                "PowerShell",
-            ),
-            "wt" => run_windows_start_command(&["wt", "cmd", "/K", &bat_path], "Windows Terminal"),
-            _ => run_windows_start_command(&["cmd", "/K", &bat_path], "cmd"),
-        };
-
-        let final_result = if result.is_err() && terminal != "cmd" {
-            log::warn!(
-                "首选终端 {} 启动失败，回退到 cmd: {:?}",
-                terminal,
-                result.as_ref().err()
-            );
-            run_windows_start_command(&["cmd", "/K", &bat_path], "cmd")
-        } else {
-            result
-        };
-
-        // The .bat self-deletes (`del "%~f0"`) after it runs, but that only
-        // fires if *some* terminal actually launched it. If every attempt
-        // failed, sweep the temp file ourselves to avoid pollution.
-        if final_result.is_err() {
-            let _ = std::fs::remove_file(&bat_file);
-        }
-        final_result
+        with_terminal_file(".bat", &content, launch_windows_batch)
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    {
-        let _ = (temp_dir, pid, command_line, label, cwd);
-        Err("不支持的操作系统".to_string())
-    }
+    Err("不支持的操作系统".to_string())
 }
 
 /// 设置窗口主题（Windows/macOS 标题栏颜色）
@@ -7446,5 +7381,198 @@ mod tests {
             command,
             "pushd \"\\\\server\\share\\100%%^&^(test^)\" || exit /b 1\r\n"
         );
+    }
+
+    #[test]
+    fn terminal_files_are_isolated_and_cleaned_up_if_launch_fails() {
+        let mut paths = Vec::new();
+        let result = with_terminal_file(".json", "one", |first| {
+            paths.push(first.to_path_buf());
+            with_terminal_file(".json", "two", |second| {
+                paths.push(second.to_path_buf());
+                assert_ne!(first, second);
+                assert_eq!(std::fs::read_to_string(first).unwrap(), "one");
+                assert_eq!(std::fs::read_to_string(second).unwrap(), "two");
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    assert_eq!(
+                        first.metadata().unwrap().permissions().mode() & 0o777,
+                        0o600
+                    );
+                }
+                Err("terminal unavailable".into())
+            })
+        });
+        assert_eq!(result.unwrap_err(), "terminal unavailable");
+        assert_eq!(paths.len(), 2);
+        assert!(paths.iter().all(|path| !path.exists()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminal_provider_config_is_removed_before_interactive_exec() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("it's private.json");
+        std::fs::write(&config, "{}").unwrap();
+        let shell = dir.path().join("test-shell");
+        // First call represents Claude, second call is exec back to the shell.
+        std::fs::write(&shell, "#!/bin/sh\nif [ \"$1\" = -ic ]; then test -f \"$CONFIG\" && touch \"$RAN\"; else test -f \"$RAN\" && test ! -e \"$CONFIG\"; fi\n").unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let body = provider_terminal_script(shell.to_str().unwrap(), &config, None);
+        with_unix_terminal_script(&body, |path| {
+            let status = std::process::Command::new(path)
+                .env("CONFIG", &config)
+                .env("RAN", dir.path().join("ran"))
+                .status()
+                .unwrap();
+            assert!(status.success());
+            assert!(!path.exists());
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminal_ignores_banner_paths_and_keeps_the_cli_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("hermes");
+        std::os::unix::fs::symlink("/bin/sh", &exe).unwrap();
+        let output = format!("/bin/ls\n{}\n/bin/sh\n", exe.display());
+        assert_eq!(launch_path_from_output("hermes", &output), Some(exe));
+        assert_eq!(launch_path_from_output("hermes", "/bin/ls\n./hermes"), None);
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn unix_cli_launch_command_prepends_resolved_bin_dir_and_preserves_args() {
+        let resolved = Path::new("/Users/alice/.local/bin/hermes");
+        assert_eq!(
+            build_unix_cli_launch_command("hermes", None, Some(resolved)),
+            "PATH='/Users/alice/.local/bin':\"$PATH\"\nexport PATH\n'/Users/alice/.local/bin/hermes'"
+        );
+        assert_eq!(
+            build_unix_cli_launch_command("hermes", Some("dashboard"), Some(resolved)),
+            "PATH='/Users/alice/.local/bin':\"$PATH\"\nexport PATH\n'/Users/alice/.local/bin/hermes' 'dashboard'"
+        );
+        assert_eq!(
+            build_unix_cli_launch_command("hermes", None, None),
+            "hermes"
+        );
+        assert_eq!(
+            build_unix_cli_launch_command("hermes", Some("dashboard"), None),
+            "hermes 'dashboard'"
+        );
+    }
+
+    #[cfg(unix)]
+    fn hermes_fixture(root: &Path) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = root.join("it's local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let target = bin.join("hermes");
+        std::fs::write(&target, "#!/bin/sh\n[ \"$1\" = dashboard ] && [ \"$(command -v hermes)\" = \"$0\" ] && printf ok > ran.txt\n").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o700)).unwrap();
+        format!(
+            "{}{}",
+            build_unix_cwd_command(Some(root)),
+            build_unix_cli_launch_command("hermes", Some("dashboard"), Some(&target))
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminal_script_runs_from_a_minimal_path_and_deletes_itself() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let body = hermes_fixture(dir.path());
+        with_unix_terminal_script(&body, |path| {
+            assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+            let status = std::process::Command::new(path)
+                .env("PATH", "/bin")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            assert!(!path.exists());
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("ran.txt")).unwrap(),
+                "ok"
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "Opens a real Terminal.app window in the logged-in macOS session"]
+    fn terminal_launch_services_executes_hermes_fixture() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = hermes_fixture(dir.path());
+        let marker = dir.path().join("ran.txt");
+        with_unix_terminal_script(&body, |path| {
+            assert_eq!(path.extension().unwrap(), "command");
+            launch_macos_terminal_via_open(path)?;
+            for _ in 0..150 {
+                if !path.exists() && std::fs::read_to_string(&marker).as_deref().ok() == Some("ok")
+                {
+                    return Ok(());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err("Terminal.app did not complete the fixture".into())
+        })
+        .unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn terminal_launch_prefers_launch_services_over_applescript() {
+        let mut applescript_called = false;
+        let result = launch_macos_terminal_app_with(
+            Path::new("/tmp/yuanheng_switch_tool_hermes.sh"),
+            |_| Ok(()),
+            |_| {
+                applescript_called = true;
+                Err("should not run".into())
+            },
+        );
+        assert!(result.is_ok());
+        assert!(!applescript_called);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn terminal_launch_falls_back_to_applescript_and_preserves_1743_guidance() {
+        let mut fallback_called = false;
+        let ok = launch_macos_terminal_app_with(
+            Path::new("/tmp/yuanheng_switch_tool_hermes.sh"),
+            |_| Err("LaunchServices unavailable".into()),
+            |_| {
+                fallback_called = true;
+                Ok(())
+            },
+        );
+        assert!(ok.is_ok());
+        assert!(fallback_called);
+
+        let denied = format_terminal_osascript_error(
+            "Terminal.app",
+            Some(1),
+            "251:276: execution error: 未获得授权将Apple事件发送给Terminal。 (-1743)",
+        );
+        assert!(denied.contains("[MACOS_TERMINAL_AUTOMATION]"));
+        assert!(denied.contains("系统设置"));
+        assert!(denied.contains("-1743"));
+
+        let err = launch_macos_terminal_app_with(
+            Path::new("/tmp/yuanheng_switch_tool_hermes.sh"),
+            |_| Err("open failed".into()),
+            |_| Err(denied.clone()),
+        )
+        .unwrap_err();
+        assert_eq!(err, denied);
     }
 }

@@ -135,8 +135,10 @@ pub async fn open_hermes_web_ui(app: AppHandle, path: Option<String>) -> Result<
 /// the `hermes-agent[web]` extras are missing.
 #[tauri::command]
 pub async fn launch_hermes_dashboard() -> Result<(), String> {
-    tokio::task::spawn_blocking(|| {
-        crate::commands::misc::launch_terminal_running("hermes dashboard", "hermes_dashboard", None)
+    let command =
+        crate::commands::misc::build_cli_launch_command("hermes", Some("dashboard")).await;
+    tokio::task::spawn_blocking(move || {
+        crate::commands::misc::launch_terminal_running(&command, "hermes_dashboard", None)
     })
     .await
     .map_err(|e| format!("launch task join error: {e}"))?

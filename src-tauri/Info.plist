@@ -16,5 +16,7 @@
   </array>
   <key>NSMicrophoneUsageDescription</key>
   <string>用于录制你主动提供的声音样本，以便生成声音克隆音频。</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>用于在系统终端或你选择的第三方终端中自动启动已配置的 AI 命令行工具。</string>
 </dict>
 </plist>
