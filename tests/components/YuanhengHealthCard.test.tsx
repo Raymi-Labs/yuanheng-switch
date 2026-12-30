@@ -13,6 +13,7 @@ const { diagnostics, api, clipboard, toast, account, rotate, repair } =
       refetch: vi.fn(),
     },
     api: {
+      openTokens: vi.fn(),
       getDiagnosticSnapshot: vi.fn(),
       exportDiagnostics: vi.fn(),
       saveFileDialog: vi.fn(),
@@ -141,6 +142,66 @@ describe("diagnostic snapshots", () => {
     ).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "重新检查" }));
     await waitFor(() => expect(diagnostics.refetch).toHaveBeenCalledTimes(1));
+  });
+  it("prioritizes token settings over tool and credential repair, with a separate recheck", async () => {
+    diagnostics.data.status = "error";
+    diagnostics.data.checks = [
+      {
+        id: "tools",
+        title: "配置",
+        status: "warning",
+        message: "配置变化",
+        action: "repair_tools",
+      },
+      {
+        id: "tool_credential:chatgpt-desktop",
+        title: "凭据",
+        status: "error",
+        message: "[TOKEN_QUOTA_EXHAUSTED] diagnostic",
+        action: "manage_tokens",
+      },
+    ];
+    api.openTokens.mockResolvedValueOnce(true);
+    render(<YuanhengHealthCard initiallyExpanded />);
+    expect(screen.getAllByText(/独立额度已用完.*账号余额/)).toHaveLength(2);
+    expect(screen.getByText(/元衡桌面端 - 统一令牌/)).toBeVisible();
+    expect(
+      screen.queryByText(
+        /TOKEN_QUOTA|配置或修复通用凭据|一键修复|恢复统一令牌/,
+      ),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "前往令牌管理" }));
+    await waitFor(() =>
+      expect(api.openTokens).toHaveBeenCalledWith("user-one"),
+    );
+    expect(diagnostics.refetch).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "重新检查" }));
+    await waitFor(() => expect(diagnostics.refetch).toHaveBeenCalledOnce());
+    expect(repair).not.toHaveBeenCalled();
+    expect(rotate).not.toHaveBeenCalled();
+  });
+  it("abandons recovery when a fresh check finds a disabled token", async () => {
+    const done = vi.fn();
+    diagnostics.refetch.mockResolvedValueOnce({
+      data: {
+        checks: [
+          {
+            id: "credential",
+            action: "manage_tokens",
+            message: "[TOKEN_DISABLED] 统一令牌已停用",
+          },
+        ],
+      },
+    });
+    render(
+      <YuanhengHealthCard
+        credentialPrompt="credentials"
+        onPromptClose={done}
+      />,
+    );
+    await waitFor(() => expect(done).toHaveBeenCalledOnce());
+    expect(screen.queryByText("确认恢复")).toBeNull();
+    expect(rotate).not.toHaveBeenCalled();
   });
   it("does not retain an all-clear heading after a failed refresh", () => {
     diagnostics.isError = true;

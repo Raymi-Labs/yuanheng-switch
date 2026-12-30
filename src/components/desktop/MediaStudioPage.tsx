@@ -36,6 +36,8 @@ import {
 } from "@/lib/api/media-studio";
 import { useYuanhengConnection } from "@/lib/query/yuanheng";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { classifyRecovery, recoveryTitle } from "@/lib/desktopRecovery";
+import { toast } from "@/lib/toast";
 import {
   mediaReferencePolicy,
   referenceBytes,
@@ -564,7 +566,17 @@ export function MediaStudioContent({ scope }: { scope: string }) {
       if (pending(record) && record.taskId) setWaiting(record.id);
     } catch (error) {
       if (alive.current) {
-        setMessage(extractErrorMessage(error));
+        const detail = extractErrorMessage(error);
+        const rule = classifyRecovery(detail);
+        if (rule && (rule[2] === "tokens" || rule[2] === "credentials")) {
+          setMessage(recoveryTitle(rule));
+          toast.error(detail, {
+            feedbackSource: "media",
+            feedbackTool: "mediaStudio",
+          });
+        } else {
+          setMessage(detail);
+        }
         await history.refetch();
       }
     } finally {

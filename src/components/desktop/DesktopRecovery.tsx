@@ -16,6 +16,7 @@ import {
 import {
   recoveryEvent,
   recoveryText as tr,
+  tokenGuidance,
   type RecoveryAction,
 } from "@/lib/desktopRecovery";
 import { yuanhengApi } from "@/lib/api";
@@ -27,10 +28,12 @@ import {
   getRestartRequiredApps,
 } from "./desktopRestartState";
 import { YuanhengHealthCard } from "./YuanhengHealthCard";
+import { TokenManagementButton } from "./TokenManagementButton";
 import type { DesktopView } from "./types";
 
 interface Intent {
   action: RecoveryAction;
+  ruleId?: string;
   scope: number;
   tool: string;
 }
@@ -117,6 +120,7 @@ export function DesktopRecovery({
       if (
         i.action === "credentials" ||
         i.action === "voice" ||
+        tokenGuidance(i.ruleId)?.action === i.action ||
         Object.prototype.hasOwnProperty.call(prompts, i.action)
       )
         setIntent(i);
@@ -130,6 +134,34 @@ export function DesktopRecovery({
   if (!intent || !userId || scope !== intent.scope) return null;
   const close = () => setIntent(undefined);
   const { action } = intent;
+  if (action === "tokens" || action === "imageTokens") {
+    const guidance = tokenGuidance(intent.ruleId);
+    if (!guidance || guidance.action !== action) return null;
+    return (
+      <Dialog
+        open
+        onOpenChange={(open) => {
+          if (!open) close();
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{guidance.title}</DialogTitle>
+            <DialogDescription className="space-y-2">
+              <span className="block">{guidance.location}</span>
+              <span className="block">{guidance.hint}</span>
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-wrap justify-end gap-2 px-6 pb-6">
+            <Button size="sm" variant="outline" onClick={close}>
+              {tr("later", "稍后处理")}
+            </Button>
+            <TokenManagementButton userId={userId} onOpened={close} />
+          </div>
+        </DialogContent>
+      </Dialog>
+    );
+  }
   if (action === "credentials" || action === "voice")
     return (
       <YuanhengHealthCard credentialPrompt={action} onPromptClose={close} />

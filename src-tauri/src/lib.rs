@@ -1734,6 +1734,7 @@ pub fn run() {
             commands::rollback_yuanheng_tools,
             commands::open_yuanheng_topup,
             commands::open_yuanheng_pulse,
+            commands::open_yuanheng_tokens,
             // Universal Provider management
             commands::get_universal_providers,
             commands::get_universal_provider,

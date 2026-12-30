@@ -266,6 +266,7 @@ export interface YuanhengDiagnosticCheck {
   action:
     | "login"
     | "repair_credentials"
+    | "manage_tokens"
     | "repair_tools"
     | "configure_tools"
     | null;
@@ -363,6 +364,10 @@ export const yuanhengApi = {
 
   openPulse(): Promise<boolean> {
     return invoke("open_yuanheng_pulse");
+  },
+
+  openTokens(expectedUserId: string): Promise<boolean> {
+    return invoke("open_yuanheng_tokens", { expectedUserId });
   },
 
   getToolStatuses(): Promise<YuanhengToolStatus[]> {

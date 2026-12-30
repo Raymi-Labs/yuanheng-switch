@@ -383,6 +383,21 @@ describe("media group selection boundaries", () => {
     expect(mocks.selectGroup).not.toHaveBeenCalled();
     expect(mocks.submit).not.toHaveBeenCalled();
   });
+  it("keeps the draft after a shared token failure without submitting again", async () => {
+    mocks.submit.mockRejectedValueOnce(
+      "[TOKEN_EXPIRED] 统一令牌已过期，请在令牌管理中延长有效期后重试。",
+    );
+    mount();
+    await ready();
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "keep my draft" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "生成" }));
+    expect(await screen.findByText("统一令牌已过期")).toBeVisible();
+    expect(screen.getByRole("textbox")).toHaveValue("keep my draft");
+    expect(mocks.submit).toHaveBeenCalledOnce();
+    expect(mocks.refresh).not.toHaveBeenCalled();
+  });
   it("switches the explicit submission group while preserving prompt and reference", async () => {
     mount();
     await ready();

@@ -39,8 +39,8 @@ export const DESKTOP_EN: Record<string, string> = {
     "This tool’s configuration could not be read. Check it individually.",
   "凭据已保存，部分检查尚未通过，请查看详情":
     "Credentials saved. Some checks still need attention; see details.",
-  "这个工具的元衡凭据已失效，可在客户端恢复统一令牌。":
-    "This tool’s YuanHeng credential was rejected. Restore the shared token in the desktop app.",
+  "原统一令牌已被替换，可确认同步现有令牌。":
+    "The shared token has been replaced. Confirm to sync the current token.",
   "最近启动：{{tier}}": "Last launch: {{tier}}",
   已切回标准: "Switched back to Standard",
   速度: "Speed",
@@ -151,8 +151,8 @@ export const DESKTOP_EN: Record<string, string> = {
   "通用凭据认证失败（401）": "General credential authentication failed (401)",
   "请核对分组权限或网关限制；403 不代表令牌过期。工具分组凭据单独检查，正常配置保持不变。":
     "Check group permissions or gateway restrictions. A 403 does not prove token expiration. Tool credentials are checked separately; working configurations stay unchanged.",
-  "通用凭据未通过认证，请选择有效分组重新配置；正常工具配置保持不变。":
-    "General credentials failed authentication. Choose an available group to configure them again. Working tools stay unchanged.",
+  "凭据未通过认证，请核对令牌状态后重新检查。":
+    "Authentication failed. Check the token status and run the check again.",
   与官方价格一致: "Same as official pricing",
   "比官方价格低 {{percent}}%": "{{percent}}% below official pricing",
   "比官方价格高 {{percent}}%": "{{percent}}% above official pricing",

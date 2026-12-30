@@ -1463,7 +1463,7 @@ pub async fn submit_media_studio(
         &request.group,
     )
     .await
-    .map_err(|_| "无法获取所选创作分组凭据，请重新登录或检查权限")?;
+    .map_err(token_status::media_error)?;
     same_login(&state, &session)?;
     let client = crate::proxy::http_client::image_client().map_err(|_| "无法创建生成连接")?;
     let response = client

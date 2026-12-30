@@ -1,4 +1,10 @@
-import { recoveryEvent, recoveryText as tr } from "@/lib/desktopRecovery";
+import {
+  classifyRecovery,
+  recoveryEvent,
+  recoveryText as tr,
+  recoveryTitle,
+  tokenGuidance,
+} from "@/lib/desktopRecovery";
 import { getFeedbackContext } from "@/lib/feedbackContext";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -40,6 +46,14 @@ import {
 } from "@/components/ui/dialog";
 
 import { LoopbackProxyCompatibility } from "./LoopbackProxyCompatibility";
+import { TokenManagementButton } from "./TokenManagementButton";
+
+function diagnosticMessage(message: string) {
+  const rule = classifyRecovery(message);
+  if (rule?.[2] === "credentials") return recoveryTitle(rule);
+  const guidance = tokenGuidance(rule?.[0]);
+  return guidance ? `${guidance.title} · ${guidance.hint}` : dt(message);
+}
 
 interface YuanhengHealthCardProps {
   compact?: boolean;
@@ -142,8 +156,14 @@ export function YuanhengHealthCard({
   const localFailure = report?.checks.some(
     (check) => check.id === "local_route" && check.status === "error",
   );
+  const tokenCheck =
+    connection?.connected && !actions.has("login")
+      ? report?.checks.find((check) => check.action === "manage_tokens")
+      : undefined;
+  const attention =
+    tokenCheck ?? report?.checks.find((item) => item.status !== "ok");
   const handlePrimaryAction = async () => {
-    if (!report || checkOnly) {
+    if (!report || checkOnly || tokenCheck) {
       const result = await diagnostics.refetch();
       if (result.isError) toast.error(dt("暂时无法检查"));
       return;
@@ -275,6 +295,12 @@ export function YuanhengHealthCard({
       }
       const generalOnly = latest.isError || !latest.data;
       const checks = generalOnly ? [] : (latest.data?.checks ?? []);
+      const blocked = checks.find((c) => c.action === "manage_tokens");
+      if (blocked) {
+        onPromptClose?.();
+        toast.error(blocked.message);
+        return;
+      }
       const apps = checks
         .filter(
           (c) =>
@@ -364,8 +390,14 @@ export function YuanhengHealthCard({
         );
       }
     } catch (error) {
-      if (alive.current && currentUser.current === credentialChoice.userId)
-        toast.error(dt(extractErrorMessage(error) || "重新生成凭据失败"));
+      if (alive.current && currentUser.current === credentialChoice.userId) {
+        const message = extractErrorMessage(error) || "重新生成凭据失败";
+        if (classifyRecovery(message)?.[2] === "tokens") {
+          setCredentialChoice(null);
+          onPromptClose?.();
+        }
+        toast.error(dt(message));
+      }
     } finally {
       credentialBusy.current = false;
     }
@@ -512,24 +544,31 @@ export function YuanhengHealthCard({
     ? dt("检查中…")
     : !report
       ? dt(diagnostics.isError ? "重新检查" : "开始检查")
-      : checkOnly
+      : checkOnly || tokenCheck
         ? dt("重新检查")
         : !connection?.connected || actions.has("login")
           ? dt("前往登录")
           : localFailure
             ? tr("core", "检查并恢复")
-            : actions.has("configure_tools") &&
-                !actions.has("repair_credentials")
-              ? dt("配置工具")
-              : report?.status === "ok" ||
-                  (!actions.has("repair_tools") &&
-                    !actions.has("repair_credentials"))
-                ? dt("重新检查")
-                : dt("一键修复");
+            : actions.has("repair_credentials")
+              ? dt("恢复统一令牌")
+              : actions.has("configure_tools")
+                ? dt("配置工具")
+                : report?.status === "ok" ||
+                    (!actions.has("repair_tools") &&
+                      !actions.has("repair_credentials"))
+                  ? dt("重新检查")
+                  : dt("一键修复");
 
   return (
     <section className="overflow-hidden rounded-2xl border bg-card shadow-sm">
-      <div className={cn("flex items-center gap-3 p-5", compact && "p-4")}>
+      <div
+        className={cn(
+          "flex items-center gap-3 p-5",
+          tokenCheck && "flex-wrap",
+          compact && "p-4",
+        )}
+      >
         <span
           className={cn(
             "flex h-10 w-10 shrink-0 items-center justify-center rounded-xl",
@@ -539,7 +578,7 @@ export function YuanhengHealthCard({
         >
           <StatusIcon className="h-5 w-5" />
         </span>
-        <div className="min-w-0 flex-1">
+        <div className={cn("min-w-0 flex-1", tokenCheck && "basis-56")}>
           <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">
             {dt("智能体检")}
           </p>
@@ -551,16 +590,31 @@ export function YuanhengHealthCard({
                 : dt(STATUS_META.idle.title)}
           </h2>
           <p className="mt-1 text-[11px] leading-5 text-muted-foreground">
-            {report?.checks.find((item) => item.status !== "ok")?.message
-              ? dt(report.checks.find((item) => item.status !== "ok")!.message)
+            {attention?.message
+              ? diagnosticMessage(attention.message)
               : !report
                 ? dt(STATUS_META.idle.description)
                 : dt(meta.description)}
           </p>
+          {tokenCheck && (
+            <p className="mt-1 text-[11px] leading-5 text-muted-foreground">
+              {
+                tokenGuidance(classifyRecovery(tokenCheck.message)?.[0])
+                  ?.location
+              }
+            </p>
+          )}
         </div>
         <div className="ml-auto flex shrink-0 flex-col items-end gap-1 sm:flex-row sm:items-center sm:gap-2">
+          {tokenCheck && connection?.userId && (
+            <TokenManagementButton
+              userId={connection.userId}
+              disabled={diagnostics.isFetching}
+            />
+          )}
           <Button
             size="sm"
+            variant={tokenCheck ? "outline" : "default"}
             onClick={() => void handlePrimaryAction()}
             disabled={
               repair.isPending ||
@@ -573,7 +627,7 @@ export function YuanhengHealthCard({
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : !report || checkOnly ? (
               <Stethoscope className="h-3.5 w-3.5" />
-            ) : report.status === "ok" ? (
+            ) : tokenCheck || report.status === "ok" ? (
               <RefreshCw className="h-3.5 w-3.5" />
             ) : !connection?.connected || actions.has("login") ? (
               <Cloud className="h-3.5 w-3.5" />
@@ -643,7 +697,7 @@ export function YuanhengHealthCard({
               <div className="min-w-0">
                 <p className="text-[11px] font-medium">{dt(check.title)}</p>
                 <p className="mt-0.5 text-[10px] leading-4 text-muted-foreground">
-                  {dt(check.message)}
+                  {diagnosticMessage(check.message)}
                 </p>
               </div>
             </div>
@@ -683,7 +737,7 @@ export function YuanhengHealthCard({
             <Download className="h-3.5 w-3.5" />
             {dt("导出脱敏诊断")}
           </Button>
-          {!checkOnly && connection?.connected && (
+          {!checkOnly && !tokenCheck && connection?.connected && (
             <Button
               variant="ghost"
               size="sm"

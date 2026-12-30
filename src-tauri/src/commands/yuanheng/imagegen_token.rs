@@ -118,15 +118,7 @@ fn selected<'a>(
 }
 
 fn validate(row: &Value, group: &str, now: i64) -> Result<i64, String> {
-    if row["status"].as_i64() != Some(1)
-        || row["expired_time"]
-            .as_i64()
-            .is_none_or(|t| t != -1 && t <= now)
-        || (row["unlimited_quota"].as_bool() != Some(true)
-            && row["remain_quota"].as_i64().unwrap_or(0) <= 0)
-    {
-        return Err("图片令牌已停用、过期或额度不足，请在平台处理；未自动新建".into());
-    }
+    token_status::validate(row, now, token_status::TokenKind::Image)?;
     if row["group"].as_str() != Some(group)
         || row
             .get("auto_group_fallback")
